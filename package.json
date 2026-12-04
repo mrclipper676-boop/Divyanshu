@@ -1,0 +1,23 @@
+{
+  "name": "divyanshu",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mrclipper676-boop/Divyanshu.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/mrclipper676-boop/Divyanshu/issues"
+  },
+  "homepage": "https://github.com/mrclipper676-boop/Divyanshu#readme",
+  "dependencies": {
+    "three": "^0.170.0"
+  }
+}
