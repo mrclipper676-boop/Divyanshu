@@ -3,26 +3,27 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ClipStudio · Whop clipping campaigns + editor</title>
-  <meta name="description" content="Browse Whop Content Rewards clipping campaigns, understand the rules, and edit videos to match them.">
+  <title>ClipStudio · Auto clipping for campaigns</title>
+  <meta name="description" content="Turn long videos into rule-ready vertical clips with captions. Free, and everything runs in your browser.">
+  <meta name="theme-color" content="#0b0d12">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&display=swap">
   <link rel="stylesheet" href="css/style.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>✂️</text></svg>">
 </head>
 <body>
   <header class="topbar">
-    <a href="#/campaigns" class="logo">🎬 <span>ClipStudio</span></a>
+    <a href="#/rules" class="logo">✂️ <span>ClipStudio</span></a>
     <nav>
-      <a href="#/campaigns" data-route="campaigns">📋 Campaigns</a>
-      <a href="#/editor" data-route="editor">✂️ Editor</a>
-      <a href="#/tracker" data-route="tracker">📊 Tracker</a>
-      <a href="#/settings" data-route="settings">⚙️ Settings</a>
+      <a href="#/rules" data-route="rules"><i>1</i> Rules</a>
+      <a href="#/videos" data-route="videos"><i>2</i> Videos <b class="badge" id="badge-videos"></b></a>
+      <a href="#/clips" data-route="clips"><i>3</i> Clips <b class="badge" id="badge-clips"></b></a>
+      <a href="#/editor" data-route="editor"><i>4</i> Editor</a>
     </nav>
   </header>
   <main id="app"></main>
   <div id="toasts"></div>
-  <footer class="foot muted small">ClipStudio is not an official Whop website. Always read the campaign rules and submit clips yourself.</footer>
+  <footer class="foot muted small">Free · Your videos never leave your device · Always check the campaign rules before posting</footer>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 import { store, uid } from './store.js';
-import { normalizeCampaign, parseRules, runApifyScraper, loadLastApifyRun, importFile, safeUrl, DEMO_CAMPAIGN } from './campaigns.js';
-import { summarizeCampaign, pickMoments } from './ai.js';
-import { transcribe, splitIntoCaptions } from './captions.js';
+import { readScreenshots, detectSettings } from './rules.js';
+import { decodeAudio, findBestParts, RATE } from './audio.js';
+import { transcribeSamples, splitIntoCaptions } from './captions.js';
 import { Editor, ASPECTS } from './editor.js';
 
 // ---------- Helpers ----------
@@ -13,15 +13,11 @@ const app = $('#app');
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-function money(n) {
-  if (n === null || n === undefined || isNaN(n)) return '—';
-  return '$' + Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
-function fmtTime(t) {
+function fmt(t) {
   if (!isFinite(t)) return '0:00';
   const m = Math.floor(t / 60);
-  const s = (t - m * 60).toFixed(1).padStart(4, '0');
-  return `${m}:${s}`;
+  const s = Math.floor(t - m * 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 function toast(msg, type = 'info') {
   const el = document.createElement('div');
@@ -30,419 +26,537 @@ function toast(msg, type = 'info') {
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), type === 'error' ? 7000 : 3500);
 }
-function remaining(c) {
-  if (c.budgetRemaining != null) return c.budgetRemaining;
-  if (c.budget != null && c.paidOut != null) return c.budget - c.paidOut;
-  return null;
-}
-function budgetPct(c) {
-  if (c.budget == null || !c.budget) return null;
-  const r = remaining(c);
-  if (r == null) return null;
-  return Math.max(0, Math.min(100, (r / c.budget) * 100));
-}
-function linkOrEmpty(url, label) {
-  const u = safeUrl(url);
-  return u ? `<a class="btn ghost" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${label}</a>` : '';
-}
 function copy(text) {
-  navigator.clipboard?.writeText(text).then(() => toast('Copied ✓'), () => toast('Could not copy', 'error'));
+  navigator.clipboard?.writeText(text).then(() => toast('Copied ✓', 'ok'), () => toast('Could not copy', 'error'));
 }
-function rulesFor(c) {
-  const ai = store.getSummary(c.id);
-  const h = parseRules(c.rules);
-  if (!ai) return { ...h, source: 'auto' };
-  return {
-    minSec: ai.min_seconds ?? h.minSec,
-    maxSec: ai.max_seconds ?? h.maxSec,
-    aspect: ai.aspect || h.aspect,
-    captions: ai.captions_required || h.captions,
-    noWatermark: ai.no_watermark,
-    hashtags: ai.hashtags?.length ? ai.hashtags : h.hashtags,
-    mentions: ai.mentions?.length ? ai.mentions : h.mentions,
-    overlayText: ai.overlay_text,
-    musicAllowed: ai.music_allowed,
-    keepAudio: ai.keep_original_audio,
-    notes: h.notes,
-    postCaption: ai.post_caption,
-    source: 'ai',
-  };
+function baseName(name) {
+  return name.replace(/\.[^.]+$/, '').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 40) || 'video';
+}
+function dropzone(el, onFiles) {
+  el.ondragover = (e) => { e.preventDefault(); el.classList.add('over'); };
+  el.ondragleave = () => el.classList.remove('over');
+  el.ondrop = (e) => { e.preventDefault(); el.classList.remove('over'); onFiles(e.dataTransfer.files); };
 }
 
-// ---------- Router ----------
-
-const routes = {
-  campaigns: renderCampaigns,
-  campaign: renderCampaignDetail,
-  editor: renderEditor,
-  tracker: renderTracker,
-  settings: renderSettings,
-};
-
-function route() {
-  const [, name = 'campaigns', param] = location.hash.split('/');
-  if (editor.playing && name !== 'editor') editor.pause();
-  $$('nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === (name === 'campaign' ? 'campaigns' : name)));
-  (routes[name] || renderCampaigns)(param ? decodeURIComponent(param) : undefined);
-  window.scrollTo(0, 0);
-}
-window.addEventListener('hashchange', route);
-
-// ================= SECTION 1: CAMPAIGNS =================
-
-const listState = { q: '', platform: '', sort: 'new', favOnly: false };
-
-function renderCampaigns() {
-  const all = store.getCampaigns();
-  const platforms = [...new Set(all.flatMap((c) => c.platforms || []))].sort();
-  app.innerHTML = `
-    <section class="page">
-      <div class="page-head">
-        <div>
-          <h1>Campaigns</h1>
-          <p class="muted">Whop Content Rewards clipping campaigns. Click any campaign to see all its rules and the Edit option.</p>
-        </div>
-        <div class="row wrap">
-          <button class="btn primary" id="fetchNew">🔄 Fetch from Whop</button>
-          <button class="btn" id="fetchLast">📥 Load last scrape</button>
-          <button class="btn" id="addManual">➕ Add manually</button>
-          <label class="btn">📂 File import<input type="file" id="importFile" accept=".json,.csv" hidden></label>
-        </div>
-      </div>
-
-      <div class="filters">
-        <input type="search" id="q" placeholder="Search: name, brand, rules..." value="${esc(listState.q)}">
-        <select id="platform"><option value="">All platforms</option>${platforms.map((p) => `<option ${p === listState.platform ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
-        <select id="sort">
-          <option value="new" ${listState.sort === 'new' ? 'selected' : ''}>Newest first</option>
-          <option value="cpm" ${listState.sort === 'cpm' ? 'selected' : ''}>Highest rate</option>
-          <option value="left" ${listState.sort === 'left' ? 'selected' : ''}>Most budget left</option>
-          <option value="pct" ${listState.sort === 'pct' ? 'selected' : ''}>Most budget left (%)</option>
-        </select>
-        <label class="check"><input type="checkbox" id="favOnly" ${listState.favOnly ? 'checked' : ''}> ⭐ Favourites only</label>
-      </div>
-
-      <div id="grid" class="grid"></div>
-    </section>`;
-
-  const draw = () => {
-    let list = store.getCampaigns();
-    const q = listState.q.toLowerCase();
-    if (q) list = list.filter((c) => [c.title, c.brand, c.rules, c.type, (c.platforms || []).join(' ')].join(' ').toLowerCase().includes(q));
-    if (listState.platform) list = list.filter((c) => (c.platforms || []).includes(listState.platform));
-    if (listState.favOnly) list = list.filter((c) => c.favorite);
-    const by = {
-      new: (a, b) => (b.addedAt || 0) - (a.addedAt || 0),
-      cpm: (a, b) => (b.cpm ?? -1) - (a.cpm ?? -1),
-      left: (a, b) => (remaining(b) ?? -1) - (remaining(a) ?? -1),
-      pct: (a, b) => (budgetPct(b) ?? -1) - (budgetPct(a) ?? -1),
-    }[listState.sort];
-    list.sort(by);
-    const grid = $('#grid');
-    if (!store.getCampaigns().length) {
-      grid.innerHTML = `
-        <div class="empty">
-          <h2>No campaigns yet</h2>
-          <p>Three ways to add campaigns:</p>
-          <ol>
-            <li><b>🔄 Fetch from Whop</b>: add your Apify token in Settings and the site will pull in all live Whop clipping campaigns.</li>
-            <li><b>➕ Add manually</b>: copy a campaign's name, rate and rules from Whop and paste them here.</li>
-            <li><b>📂 File import</b>: load a JSON/CSV file downloaded from Apify.</li>
-          </ol>
-          <button class="btn" id="demo">🧪 Try with a demo campaign</button>
-        </div>`;
-      $('#demo').onclick = () => { store.upsertCampaign({ ...DEMO_CAMPAIGN, addedAt: Date.now() }); renderCampaigns(); };
-      return;
-    }
-    if (!list.length) { grid.innerHTML = '<p class="muted">No campaigns match these filters.</p>'; return; }
-    grid.innerHTML = list.map(cardHTML).join('');
-    $$('.card[data-id]', grid).forEach((el) => {
-      el.onclick = (e) => {
-        if (e.target.closest('.fav')) return;
-        location.hash = `#/campaign/${encodeURIComponent(el.dataset.id)}`;
-      };
-    });
-    $$('.fav', grid).forEach((b) => {
-      b.onclick = () => {
-        const c = store.getCampaign(b.dataset.id);
-        store.upsertCampaign({ ...c, favorite: !c.favorite });
-        draw();
-      };
-    });
-  };
-
-  $('#q').oninput = (e) => { listState.q = e.target.value; draw(); };
-  $('#platform').onchange = (e) => { listState.platform = e.target.value; draw(); };
-  $('#sort').onchange = (e) => { listState.sort = e.target.value; draw(); };
-  $('#favOnly').onchange = (e) => { listState.favOnly = e.target.checked; draw(); };
-  $('#addManual').onclick = () => openCampaignForm();
-  $('#importFile').onchange = async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    try {
-      const items = await importFile(f);
-      store.mergeCampaigns(items);
-      toast(`${items.length} campaigns imported ✓`, 'ok');
-      renderCampaigns();
-    } catch (err) {
-      toast('Could not read the file: ' + err.message, 'error');
-    }
-  };
-  const apify = async (fn, btn, label) => {
-    const s = store.getSettings();
-    if (!s.apifyToken) { toast('Add your Apify token in Settings first.', 'error'); location.hash = '#/settings'; return; }
-    btn.disabled = true;
-    btn.textContent = label;
-    try {
-      const items = await fn(s.apifyToken, s.apifyActor);
-      if (!Array.isArray(items) || !items.length) throw new Error('No campaigns found.');
-      const list = items.map((x) => normalizeCampaign(x, 'apify'));
-      store.mergeCampaigns(list);
-      toast(`${list.length} campaigns loaded ✓`, 'ok');
-      renderCampaigns();
-    } catch (err) {
-      toast(err.message, 'error');
-      renderCampaigns();
-    }
-  };
-  $('#fetchNew').onclick = (e) => apify((t, a) => runApifyScraper(t, a), e.target, '⏳ Scraper running (1-5 min)...');
-  $('#fetchLast').onclick = (e) => apify(loadLastApifyRun, e.target, '⏳ Loading...');
-  draw();
+// Warnings when a clip breaks the rules.
+function ruleWarnings(len, st, s) {
+  const w = [];
+  if (s.maxSec && len > s.maxSec + 0.5) w.push(`Clip is ${Math.round(len)}s, max is ${s.maxSec}s`);
+  if (s.minSec && len < s.minSec - 0.5) w.push(`Clip is ${Math.round(len)}s, min is ${s.minSec}s`);
+  if (s.captions && (!st.captionsOn || !st.captions.some((c) => c.end > st.start && c.start < st.end))) w.push('Captions are required');
+  if (s.noWatermark && st.watermark) w.push('Watermarks are not allowed');
+  if (s.aspect && s.aspect !== st.aspect) w.push(`Format should be ${s.aspect}`);
+  return w;
 }
 
-function cardHTML(c) {
-  const pct = budgetPct(c);
-  return `
-    <article class="card" data-id="${esc(c.id)}" tabindex="0">
-      <div class="card-top">
-        ${c.image ? `<img src="${esc(c.image)}" alt="" loading="lazy">` : `<div class="ph">${esc((c.brand || c.title || '?')[0])}</div>`}
-        <div class="card-title">
-          <h3>${esc(c.title)}</h3>
-          <span class="muted">${esc(c.brand || '')}</span>
-        </div>
-        <button class="fav" data-id="${esc(c.id)}" title="Favourite">${c.favorite ? '⭐' : '☆'}</button>
-      </div>
-      <div class="stats">
-        <div><b>${c.cpm != null ? money(c.cpm) : '—'}</b><span>per 1K views</span></div>
-        <div><b>${money(remaining(c))}</b><span>budget left</span></div>
-        <div><b>${money(c.budget)}</b><span>total budget</span></div>
-      </div>
-      ${pct != null ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}
-      <div class="chips">
-        ${c.type ? `<span class="chip">${esc(c.type)}</span>` : ''}
-        ${(c.platforms || []).slice(0, 4).map((p) => `<span class="chip">${esc(p)}</span>`).join('')}
-        ${store.getSummary(c.id) ? '<span class="chip ai">AI ready</span>' : ''}
-      </div>
-    </article>`;
-}
-
-function renderCampaignDetail(id) {
-  const c = store.getCampaign(id);
-  if (!c) { app.innerHTML = '<section class="page"><p>Campaign not found. <a href="#/campaigns">Go back</a></p></section>'; return; }
-  const r = rulesFor(c);
-  const ai = store.getSummary(c.id);
-  const pct = budgetPct(c);
-  app.innerHTML = `
-    <section class="page detail">
-      <a href="#/campaigns" class="back">← All campaigns</a>
-      <div class="detail-head">
-        ${c.image ? `<img src="${esc(c.image)}" alt="">` : `<div class="ph big">${esc((c.brand || c.title || '?')[0])}</div>`}
-        <div class="grow">
-          <h1>${esc(c.title)}</h1>
-          <p class="muted">${esc(c.brand)} ${c.type ? '· ' + esc(c.type) : ''} ${c.status ? '· ' + esc(c.status) : ''}</p>
-          <div class="chips">${(c.platforms || []).map((p) => `<span class="chip">${esc(p)}</span>`).join('')}</div>
-        </div>
-        <div class="col actions">
-          <a class="btn primary big" href="#/editor/${encodeURIComponent(c.id)}">✂️ Edit a video for this campaign</a>
-          <div class="row wrap">
-            ${linkOrEmpty(c.url, 'Open on Whop ↗')}
-            ${linkOrEmpty(c.assetsUrl, 'Source content ↗')}
-          </div>
-        </div>
-      </div>
-
-      <div class="stats wide">
-        <div><b>${money(c.cpm)}</b><span>per 1000 views</span></div>
-        <div><b>${money(c.budget)}</b><span>total budget</span></div>
-        <div><b>${money(remaining(c))}</b><span>budget left${pct != null ? ` (${pct.toFixed(0)}%)` : ''}</span></div>
-        <div><b>${money(c.maxPayout)}</b><span>max payout / clip</span></div>
-        ${c.cpm ? `<div><b>${money((100000 / 1000) * c.cpm)}</b><span>earned per 100K views</span></div>` : ''}
-        ${c.deadline ? `<div><b>${esc(c.deadline.slice(0, 10))}</b><span>deadline</span></div>` : ''}
-      </div>
-
-      <div class="two-col">
-        <div class="panel">
-          <div class="row between"><h2>📋 All rules</h2><button class="btn ghost small" id="copyRules">Copy</button></div>
-          <pre class="rules">${esc(c.rules || 'No rules found for this campaign. Open it on Whop, or paste them in with "Edit details".')}</pre>
-        </div>
-
-        <div class="panel">
-          <div class="row between">
-            <h2>🤖 AI explainer</h2>
-            <button class="btn small ${ai ? 'ghost' : 'primary'}" id="aiSum">${ai ? 'Regenerate' : 'Explain with AI'}</button>
-          </div>
-          <div id="aiBox">${ai ? aiSummaryHTML(ai) : '<p class="muted">Click the button. The AI reads the rules and tells you in short what to make, what to avoid, and writes a post caption for you. (Needs a Claude API key in Settings.)</p>'}</div>
-
-          <h3>✅ Editor settings ${r.source === 'ai' ? '(from AI)' : '(auto-detected from rules)'}</h3>
-          <ul class="facts">
-            <li>Length: <b>${r.minSec ?? '?'}–${r.maxSec ?? '?'} sec</b></li>
-            <li>Size: <b>${esc(r.aspect)}</b></li>
-            <li>Captions: <b>${r.captions ? 'Required' : 'Optional'}</b></li>
-            ${r.noWatermark ? '<li>Watermark: <b>Not allowed</b></li>' : ''}
-            ${r.hashtags.length ? `<li>Hashtags: <b>${r.hashtags.map(esc).join(' ')}</b></li>` : ''}
-            ${r.mentions.length ? `<li>Tag: <b>${r.mentions.map(esc).join(' ')}</b></li>` : ''}
-            ${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}
-          </ul>
-        </div>
-      </div>
-
-      <details class="panel">
-        <summary>All details (raw scraper data)</summary>
-        <pre class="raw">${esc(c.raw ? JSON.stringify(c.raw, null, 2) : 'No raw data (added manually).')}</pre>
-      </details>
-
-      <div class="row wrap">
-        <button class="btn" id="editC">✏️ Edit details</button>
-        <button class="btn danger" id="delC">🗑 Delete</button>
-      </div>
-    </section>`;
-
-  $('#copyRules').onclick = () => copy(c.rules || '');
-  $('#editC').onclick = () => openCampaignForm(c);
-  $('#delC').onclick = () => {
-    if (confirm('Delete this campaign?')) { store.deleteCampaign(c.id); location.hash = '#/campaigns'; }
-  };
-  $('#aiSum').onclick = async (e) => {
-    const btn = e.target;
-    btn.disabled = true;
-    btn.textContent = '⏳ AI is reading...';
-    try {
-      const s = await summarizeCampaign(store.getSettings(), c);
-      store.saveSummary(c.id, s);
-      renderCampaignDetail(id);
-      toast('AI summary ready ✓', 'ok');
-    } catch (err) {
-      toast(err.message, 'error');
-      btn.disabled = false;
-      btn.textContent = 'Explain with AI';
-    }
-  };
-  $$('[data-copy]').forEach((b) => (b.onclick = () => copy(b.dataset.copy)));
-}
-
-function aiSummaryHTML(s) {
-  const list = (arr) => (arr?.length ? `<ul>${arr.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">—</p>');
-  return `
-    <p class="lead">${esc(s.summary)}</p>
-    <p><span class="chip">${esc(s.difficulty)}</span></p>
-    <h4>🎬 What to make</h4>${list(s.what_to_make)}
-    <div class="two-mini">
-      <div><h4>👍 Do</h4>${list(s.do)}</div>
-      <div><h4>🚫 Don't</h4>${list(s.dont)}</div>
-    </div>
-    ${s.tips?.length ? `<h4>💡 Tips</h4>${list(s.tips)}` : ''}
-    ${s.post_caption ? `<h4>📝 Post caption</h4><div class="caption-box"><p>${esc(s.post_caption)}</p><button class="btn small" data-copy="${esc(s.post_caption)}">Copy</button></div>` : ''}`;
-}
-
-function openCampaignForm(c = null) {
-  const d = c || { title: '', brand: '', cpm: '', budget: '', budgetRemaining: '', maxPayout: '', platforms: [], type: 'Clipping', url: '', assetsUrl: '', rules: '' };
-  const dlg = document.createElement('dialog');
-  dlg.className = 'modal';
-  dlg.innerHTML = `
-    <form method="dialog" class="form">
-      <h2>${c ? 'Edit campaign' : 'New campaign'}</h2>
-      <p class="muted">Open the campaign on Whop and copy-paste its details here.</p>
-      <label>Name*<input name="title" required value="${esc(d.title)}"></label>
-      <div class="row">
-        <label>Brand<input name="brand" value="${esc(d.brand)}"></label>
-        <label>Type<input name="type" value="${esc(d.type)}" placeholder="Clipping / UGC"></label>
-      </div>
-      <div class="row">
-        <label>Rate per 1000 views ($)<input name="cpm" type="number" step="0.01" value="${esc(d.cpm ?? '')}"></label>
-        <label>Total budget ($)<input name="budget" type="number" step="0.01" value="${esc(d.budget ?? '')}"></label>
-      </div>
-      <div class="row">
-        <label>Budget left ($)<input name="budgetRemaining" type="number" step="0.01" value="${esc(d.budgetRemaining ?? '')}"></label>
-        <label>Max payout / clip ($)<input name="maxPayout" type="number" step="0.01" value="${esc(d.maxPayout ?? '')}"></label>
-      </div>
-      <label>Platforms (comma separated)<input name="platforms" value="${esc((d.platforms || []).join(', '))}" placeholder="TikTok, Instagram, YouTube"></label>
-      <label>Whop campaign link<input name="url" type="url" value="${esc(d.url)}"></label>
-      <label>Source content link<input name="assetsUrl" type="url" value="${esc(d.assetsUrl)}"></label>
-      <label>All rules*<textarea name="rules" rows="10" required>${esc(d.rules)}</textarea></label>
-      <div class="row end">
-        <button class="btn" value="cancel" formnovalidate>Cancel</button>
-        <button class="btn primary" value="save">Save</button>
-      </div>
-    </form>`;
-  document.body.appendChild(dlg);
-  dlg.showModal();
-  dlg.addEventListener('close', () => {
-    if (dlg.returnValue === 'save') {
-      const f = Object.fromEntries(new FormData(dlg.querySelector('form')));
-      const num = (v) => (v === '' ? null : parseFloat(v));
-      const item = {
-        ...(c || {}),
-        id: c?.id || 'm_' + uid(),
-        title: f.title.trim(),
-        brand: f.brand.trim(),
-        type: f.type.trim(),
-        cpm: num(f.cpm),
-        budget: num(f.budget),
-        budgetRemaining: num(f.budgetRemaining),
-        maxPayout: num(f.maxPayout),
-        platforms: f.platforms.split(',').map((s) => s.trim()).filter(Boolean),
-        url: safeUrl(f.url),
-        assetsUrl: safeUrl(f.assetsUrl),
-        rules: f.rules,
-        source: c?.source || 'manual',
-        addedAt: c?.addedAt || Date.now(),
-        raw: c?.raw ?? null,
-      };
-      store.upsertCampaign(item);
-      toast('Saved ✓', 'ok');
-      location.hash = `#/campaign/${encodeURIComponent(item.id)}`;
-      route();
-    }
-    dlg.remove();
-  });
-}
-
-// ================= SECTION 2: EDITOR =================
+// ---------- App state (videos and clips live in memory until the page is closed) ----------
 
 const canvas = document.createElement('canvas');
 canvas.className = 'preview-canvas';
 const editor = new Editor(canvas);
-const ed = { campaignId: null, clips: [], activeClip: -1, transcript: null, tab: 'auto', busy: false, lastBlob: null };
 
-function renderEditor(campaignId) {
-  if (campaignId) ed.campaignId = campaignId;
-  const campaigns = store.getCampaigns();
-  const c = ed.campaignId ? store.getCampaign(ed.campaignId) : null;
+const state = {
+  videos: [], // {id, file, name, size, status, error, done}
+  clips: [], // {id, videoId, name, blob, url, start, end, len, index, editState, warnings}
+  running: false,
+  stopRequested: false,
+  editing: null, // {videoId, clipId, index}
+  tab: 'cut',
+};
+
+window.addEventListener('beforeunload', (e) => {
+  if (state.clips.length || state.running) { e.preventDefault(); e.returnValue = ''; }
+});
+
+// ---------- Router ----------
+
+const pages = { rules: renderRules, videos: renderVideos, clips: renderClips, editor: renderEditor };
+
+function route() {
+  const name = location.hash.replace('#/', '') || 'rules';
+  if (editor.playing && name !== 'editor' && !state.running) editor.pause();
+  $$('nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === name));
+  updateBadges();
+  (pages[name] || renderRules)();
+}
+window.addEventListener('hashchange', route);
+
+function updateBadges() {
+  const v = $('#badge-videos'), c = $('#badge-clips');
+  if (v) v.textContent = state.videos.length || '';
+  if (c) c.textContent = state.clips.length || '';
+}
+
+function rulesSummary(s) {
+  return `
+    <div class="chips">
+      <span class="chip">⏱ ${s.minSec}–${s.maxSec}s</span>
+      <span class="chip">📐 ${esc(s.aspect)}</span>
+      <span class="chip">💬 Captions ${s.captions ? 'on' : 'off'}</span>
+      <span class="chip">✂️ ${s.clipsPerVideo} clip${s.clipsPerVideo > 1 ? 's' : ''} / video</span>
+      ${s.noWatermark ? '<span class="chip warn">No watermark</span>' : ''}
+      ${s.noMusic ? '<span class="chip warn">No music</span>' : ''}
+    </div>`;
+}
+
+// ================= 1. RULES =================
+
+function renderRules() {
+  const s = store.get();
   app.innerHTML = `
-    <section class="page editor-page">
-      <div class="page-head">
-        <div>
-          <h1>Video Editor</h1>
-          <p class="muted">Upload a video. ⚡ Auto Edit will edit it to match the rules, or use the other tabs to edit it yourself.</p>
-        </div>
-        <label class="campaign-pick">Campaign:
-          <select id="campSel">
-            <option value="">— none —</option>
-            ${campaigns.map((x) => `<option value="${esc(x.id)}" ${x.id === ed.campaignId ? 'selected' : ''}>${esc(x.title)}</option>`).join('')}
-          </select>
-        </label>
+    <section class="page">
+      <div class="hero">
+        <span class="step">Step 1</span>
+        <h1>Campaign rules</h1>
+        <p class="muted">Upload screenshots of the campaign rules. The text is read automatically and your clip settings are set from it.</p>
       </div>
 
-      ${c ? campaignStrip(c) : ''}
+      <div class="two-col">
+        <div class="panel">
+          <h2>📸 Rule screenshots</h2>
+          <label class="drop small-drop" id="shotDrop">
+            <input type="file" accept="image/*" multiple id="shots" hidden>
+            <span class="big-ico">🖼️</span>
+            <b>Drop screenshots here or tap to choose</b>
+            <span class="muted small">You can pick several at once. Text is read on your device, for free.</span>
+          </label>
+          <div id="shotStatus" class="status"></div>
+          <h2 class="mt">📝 Rules text</h2>
+          <textarea id="rulesText" rows="12" placeholder="The text from your screenshots appears here. You can also type or paste rules.">${esc(s.rulesText)}</textarea>
+          <div class="row wrap mt-s">
+            <button class="btn" id="detect">✨ Detect settings from rules</button>
+            <button class="btn ghost" id="clearRules">Clear</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>⚙️ Clip settings</h2>
+          <form class="form" id="setForm" onsubmit="return false">
+            <div class="row">
+              <label>Min length (sec)<input type="number" name="minSec" min="3" max="600" value="${s.minSec}"></label>
+              <label>Max length (sec)<input type="number" name="maxSec" min="3" max="600" value="${s.maxSec}"></label>
+            </div>
+            <label>Format
+              <div class="seg" id="aspectSeg">${Object.keys(ASPECTS).map((a) => `<button type="button" class="${s.aspect === a ? 'on' : ''}" data-aspect="${a}">${a}</button>`).join('')}</div>
+            </label>
+            <div class="row">
+              <label>Clips per video<input type="number" name="clipsPerVideo" min="1" max="20" value="${s.clipsPerVideo}"></label>
+              <label>Caption language
+                <select name="language">
+                  ${[['auto', 'Auto-detect'], ['english', 'English'], ['hindi', 'Hindi'], ['urdu', 'Urdu'], ['spanish', 'Spanish']].map(([v, l]) => `<option value="${v}" ${s.language === v ? 'selected' : ''}>${l}</option>`).join('')}
+                </select>
+              </label>
+            </div>
+            <label class="check"><input type="checkbox" name="captions" ${s.captions ? 'checked' : ''}> Add captions automatically</label>
+            <label class="check"><input type="checkbox" name="progressBar" ${s.progressBar ? 'checked' : ''}> Progress bar at the bottom</label>
+            <label>Watermark / your handle ${s.noWatermark ? '<span class="warn-text">(rules say no watermarks)</span>' : ''}<input name="watermark" value="${esc(s.watermark)}" placeholder="@your_handle (leave empty for none)"></label>
+            <label>Hashtags & tags for your post<input name="tags" value="${esc(s.tags)}" placeholder="#brand #clips @brand"></label>
+          </form>
+          ${s.notes.length ? `<h3>📌 Also from the rules</h3><ul class="notes">${s.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+          ${s.tags ? `<div class="caption-box mt-s"><p>${esc(s.tags)}</p><button class="btn small" id="copyTags">Copy</button></div>` : ''}
+          <a class="btn primary big mt" href="#/videos">Next: add videos →</a>
+        </div>
+      </div>
+    </section>`;
+
+  const form = $('#setForm');
+  form.oninput = form.onchange = () => {
+    const f = new FormData(form);
+    const minSec = Math.max(3, +f.get('minSec') || 20);
+    const maxSec = Math.max(minSec, +f.get('maxSec') || 60);
+    store.set({
+      minSec, maxSec,
+      clipsPerVideo: Math.min(20, Math.max(1, +f.get('clipsPerVideo') || 1)),
+      language: f.get('language'),
+      captions: f.get('captions') === 'on',
+      progressBar: f.get('progressBar') === 'on',
+      watermark: f.get('watermark').trim(),
+      tags: f.get('tags').trim(),
+    });
+  };
+  $$('#aspectSeg button').forEach((b) => (b.onclick = () => { store.set({ aspect: b.dataset.aspect }); renderRules(); }));
+  $('#rulesText').oninput = (e) => store.set({ rulesText: e.target.value });
+  $('#clearRules').onclick = () => { store.set({ rulesText: '', notes: [], noWatermark: false, noMusic: false }); renderRules(); };
+  if ($('#copyTags')) $('#copyTags').onclick = () => copy(store.get().tags);
+
+  const applyDetect = (silent) => {
+    const text = $('#rulesText').value;
+    const d = detectSettings(text);
+    const cur = store.get();
+    const patch = { rulesText: text, notes: d.notes, noWatermark: d.noWatermark, noMusic: d.noMusic };
+    if (d.minSec) patch.minSec = d.minSec;
+    if (d.maxSec) patch.maxSec = d.maxSec;
+    if (d.minSec && !d.maxSec) patch.maxSec = Math.max(d.minSec, cur.maxSec);
+    if (d.maxSec && !d.minSec) patch.minSec = Math.min(d.maxSec, cur.minSec);
+    if (d.aspect) patch.aspect = d.aspect;
+    if (d.captions !== null) patch.captions = d.captions;
+    if (d.tags.length) patch.tags = d.tags.join(' ');
+    if (d.noWatermark) patch.watermark = '';
+    store.set(patch);
+    renderRules();
+    const found = [d.minSec || d.maxSec ? 'length' : '', d.aspect ? 'format' : '', d.captions !== null ? 'captions' : '', d.tags.length ? 'tags' : ''].filter(Boolean);
+    if (!silent) toast(found.length ? `Detected: ${found.join(', ')} ✓` : 'No settings found in the text. Set them by hand.', found.length ? 'ok' : 'info');
+    return found;
+  };
+  $('#detect').onclick = () => applyDetect(false);
+
+  const handleShots = async (files) => {
+    files = [...files].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) return;
+    const status = (m) => $('#shotStatus') && ($('#shotStatus').textContent = m);
+    try {
+      status('Starting the text reader (first time downloads ~10 MB)...');
+      const texts = await readScreenshots(files, status);
+      const box = $('#rulesText');
+      box.value = [box.value.trim(), ...texts].filter(Boolean).join('\n\n');
+      const found = applyDetect(true);
+      $('#shotStatus').textContent = `✓ Read ${files.length} screenshot${files.length > 1 ? 's' : ''}${found.length ? ` · detected ${found.join(', ')}` : ''}. Check the text and settings.`;
+      toast('Rules read from screenshots ✓', 'ok');
+    } catch (err) {
+      status('❌ Could not read the screenshots: ' + err.message);
+    }
+  };
+  $('#shots').onchange = (e) => handleShots(e.target.files);
+  dropzone($('#shotDrop'), handleShots);
+}
+
+// ================= 2. VIDEOS =================
+
+const BLOCKED_HOSTS = /(youtube\.com|youtu\.be|twitch\.tv|kick\.com|instagram\.com|tiktok\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|rumble\.com)$/i;
+
+function addVideos(files) {
+  const vids = [...files].filter((f) => f.type.startsWith('video/') || /\.(mp4|mov|webm|mkv|m4v)$/i.test(f.name));
+  for (const f of vids) state.videos.push({ id: uid(), file: f, name: f.name, size: f.size, status: 'Waiting', done: false, error: '' });
+  if (vids.length) toast(`${vids.length} video${vids.length > 1 ? 's' : ''} added ✓`, 'ok');
+  else toast('No video files found there.', 'error');
+  updateBadges();
+}
+
+async function fetchLink(url) {
+  let u;
+  try { u = new URL(url.trim()); } catch { throw new Error('That is not a valid link.'); }
+  if (BLOCKED_HOSTS.test(u.hostname)) {
+    throw new Error('Links from YouTube, Twitch, Kick, Instagram, TikTok and similar sites cannot be downloaded inside a browser. Download the video first, then upload the file.');
+  }
+  let res;
+  try { res = await fetch(u.href); } catch { throw new Error('This site does not allow downloads from other websites. Download the video and upload the file instead.'); }
+  if (!res.ok) throw new Error(`The link returned an error (${res.status}).`);
+  const blob = await res.blob();
+  if (!blob.type.startsWith('video/')) throw new Error('That link is not a video file. Use a direct link to an .mp4 file.');
+  const name = decodeURIComponent(u.pathname.split('/').pop() || 'video.mp4');
+  return new File([blob], name, { type: blob.type });
+}
+
+function renderVideos() {
+  const s = store.get();
+  const waiting = state.videos.filter((v) => !v.done && !v.error).length;
+  app.innerHTML = `
+    <section class="page">
+      <div class="hero">
+        <span class="step">Step 2</span>
+        <h1>Add videos</h1>
+        <p class="muted">Add your campaign videos. Each one is cut into its best parts, sized and captioned using your rules.</p>
+      </div>
+
+      <div class="two-col wide-left">
+        <div>
+          <div class="panel">
+            <div class="row wrap">
+              <label class="btn primary">🎬 Choose videos<input type="file" accept="video/*" multiple id="vidFiles" hidden></label>
+              <label class="btn">📁 Choose a folder<input type="file" id="vidFolder" webkitdirectory multiple hidden></label>
+            </div>
+            <label class="drop small-drop mt-s" id="vidDrop">
+              <span class="big-ico">⬇️</span>
+              <b>Or drop videos here</b>
+              <span class="muted small">MP4 works best. Videos stay on your device.</span>
+            </label>
+            <div class="row mt-s">
+              <input id="link" placeholder="Or paste a direct video link (.mp4)">
+              <button class="btn" id="addLink">Add</button>
+            </div>
+            <p class="muted small">YouTube, Twitch, Kick, Instagram and TikTok links do not work in a browser. Download those videos first.</p>
+          </div>
+
+          <div class="panel">
+            <div class="row between"><h2>🎞 Videos (${state.videos.length})</h2>${state.videos.length && !state.running ? '<button class="btn ghost small" id="clearVids">Clear all</button>' : ''}</div>
+            <div class="queue">
+              ${state.videos.map((v) => `
+                <div class="q-item ${v.done ? 'done' : ''} ${v.error ? 'err' : ''}">
+                  <div class="q-ico">${v.done ? '✅' : v.error ? '⚠️' : '🎬'}</div>
+                  <div class="grow">
+                    <b class="ellipsis">${esc(v.name)}</b>
+                    <span class="muted small">${(v.size / 1e6).toFixed(0)} MB · <span data-status="${v.id}">${esc(v.error || v.status)}</span></span>
+                  </div>
+                  ${!state.running ? `<button class="btn ghost small" data-rm="${v.id}">✕</button>` : ''}
+                </div>`).join('') || '<p class="muted">No videos yet.</p>'}
+            </div>
+          </div>
+        </div>
+
+        <div class="panel sticky">
+          <h2>✂️ Make clips</h2>
+          ${rulesSummary(s)}
+          <a href="#/rules" class="small">Change settings</a>
+          <div class="preview-mini ${state.running ? '' : 'hidden'}" id="runPreview"></div>
+          <div class="progress ${state.running ? '' : 'hidden'}" id="runProg"><i></i></div>
+          <div id="runStatus" class="status"></div>
+          ${state.running
+            ? '<button class="btn big danger" id="stop">■ Stop after this clip</button>'
+            : `<button class="btn primary big" id="start" ${waiting ? '' : 'disabled'}>⚡ Make clips${waiting ? ` from ${waiting} video${waiting > 1 ? 's' : ''}` : ''}</button>`}
+          <p class="muted small">Each clip takes about as long as it plays to render. Keep this tab open. The first time, the caption model downloads (~80 MB).</p>
+        </div>
+      </div>
+    </section>`;
+
+  $('#vidFiles').onchange = (e) => { addVideos(e.target.files); renderVideos(); };
+  $('#vidFolder').onchange = (e) => { addVideos(e.target.files); renderVideos(); };
+  dropzone($('#vidDrop'), (files) => { addVideos(files); renderVideos(); });
+  $('#addLink').onclick = async () => {
+    const btn = $('#addLink');
+    btn.disabled = true;
+    btn.textContent = '⏳';
+    try {
+      const f = await fetchLink($('#link').value);
+      addVideos([f]);
+      renderVideos();
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+      btn.textContent = 'Add';
+    }
+  };
+  $$('[data-rm]').forEach((b) => (b.onclick = () => { state.videos = state.videos.filter((v) => v.id !== b.dataset.rm); updateBadges(); renderVideos(); }));
+  if ($('#clearVids')) $('#clearVids').onclick = () => { state.videos = []; updateBadges(); renderVideos(); };
+  if ($('#start')) $('#start').onclick = runQueue;
+  if ($('#stop')) $('#stop').onclick = () => { state.stopRequested = true; $('#stop').disabled = true; $('#stop').textContent = 'Stopping...'; };
+  if (state.running) $('#runPreview').appendChild(canvas);
+}
+
+function setStatus(v, text) {
+  v.status = text;
+  const el = $(`[data-status="${v.id}"]`);
+  if (el) el.textContent = text;
+  const run = $('#runStatus');
+  if (run) run.textContent = `${v.name}: ${text}`;
+}
+
+async function runQueue() {
+  state.running = true;
+  state.stopRequested = false;
+  renderVideos();
+  const s = store.get();
+  let made = 0;
+  try {
+    for (const v of state.videos) {
+      if (v.done || v.error) continue;
+      if (state.stopRequested) break;
+      try {
+        made += await processVideo(v, s);
+        v.done = true;
+        setStatus(v, `Done · ${v.clipCount} clip${v.clipCount === 1 ? '' : 's'}`);
+      } catch (err) {
+        v.error = err.message;
+        setStatus(v, err.message);
+      }
+    }
+  } finally {
+    state.running = false;
+    updateBadges();
+    if (location.hash === '#/videos') renderVideos();
+  }
+  if (made) {
+    toast(`${made} clip${made > 1 ? 's' : ''} ready ✓`, 'ok');
+    location.hash = '#/clips';
+  }
+}
+
+async function processVideo(v, s) {
+  setStatus(v, 'Opening video...');
+  await editor.load(v.file);
+  const duration = editor.duration;
+  setStatus(v, 'Listening for the best parts...');
+  const audio = await decodeAudio(v.file);
+  const parts = findBestParts(audio, duration, { minSec: s.minSec, maxSec: s.maxSec, count: s.clipsPerVideo });
+  v.clipCount = 0;
+  for (let k = 0; k < parts.length; k++) {
+    if (state.stopRequested) break;
+    const p = parts[k];
+    const tag = `Clip ${k + 1}/${parts.length}`;
+    let captions = [];
+    if (s.captions && audio) {
+      setStatus(v, `${tag}: writing captions...`);
+      try {
+        const segs = await transcribeSamples(audio.subarray(Math.floor(p.start * RATE), Math.ceil(p.end * RATE)), p.start, {
+          language: s.language, model: s.whisperModel, onProgress: (m) => setStatus(v, `${tag}: ${m}`),
+        });
+        captions = splitIntoCaptions(segs, 3);
+      } catch (err) {
+        toast('Captions failed, making the clip without them: ' + err.message, 'error');
+      }
+    }
+    editor.set({
+      start: p.start, end: p.end,
+      aspect: s.aspect, fit: 'fill', zoom: 1, panX: 0, panY: 0, speed: 1, volume: 1,
+      texts: [], captions, captionsOn: s.captions, captionStyle: { ...s.captionStyle },
+      watermark: s.noWatermark ? '' : s.watermark, progressBar: s.progressBar,
+    });
+    setStatus(v, `${tag}: rendering...`);
+    const blob = await editor.export({
+      longSide: s.quality,
+      onProgress: (x) => { const el = $('#runProg i'); if (el) el.style.width = (x * 100).toFixed(1) + '%'; },
+    });
+    addClip({ video: v, blob, editState: JSON.parse(JSON.stringify(editor.state)), index: k + 1 });
+    v.clipCount++;
+  }
+  return v.clipCount;
+}
+
+function addClip({ video, blob, editState, index, replaceId }) {
+  const len = (editState.end - editState.start) / editState.speed;
+  const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+  const clip = {
+    id: replaceId || uid(),
+    videoId: video.id,
+    name: `${baseName(video.name)}_clip${index}.${ext}`,
+    blob,
+    url: URL.createObjectURL(blob),
+    start: editState.start,
+    end: editState.end,
+    len,
+    index,
+    editState,
+    warnings: ruleWarnings(len, editState, store.get()),
+  };
+  const i = state.clips.findIndex((c) => c.id === replaceId);
+  if (i >= 0) {
+    URL.revokeObjectURL(state.clips[i].url);
+    state.clips[i] = clip;
+  } else state.clips.push(clip);
+  updateBadges();
+  return clip;
+}
+
+// ================= 3. CLIPS =================
+
+function renderClips() {
+  const s = store.get();
+  app.innerHTML = `
+    <section class="page">
+      <div class="hero row between wrap">
+        <div>
+          <span class="step">Step 3</span>
+          <h1>Your clips</h1>
+          <p class="muted">Download your clips, or open one in the editor to change it.</p>
+        </div>
+        ${state.clips.length ? '<button class="btn primary" id="zip">📦 Download all (ZIP)</button>' : ''}
+      </div>
+      ${s.tags ? `<div class="caption-box mb"><p><b>Post caption:</b> ${esc(s.tags)}</p><button class="btn small" id="copyTags">Copy</button></div>` : ''}
+      ${state.clips.length ? '<p class="note warn mb">Clips are kept only while this page is open. Download them before closing or refreshing.</p>' : ''}
+      <div class="clip-grid">
+        ${state.clips.map((c) => `
+          <article class="clip-card">
+            <video src="${c.url}#t=0.1" controls playsinline preload="metadata"></video>
+            <div class="clip-info">
+              <b class="ellipsis" title="${esc(c.name)}">${esc(c.name)}</b>
+              <span class="muted small">${fmt(c.len)} long · from ${fmt(c.start)} · ${(c.blob.size / 1e6).toFixed(1)} MB</span>
+              ${c.warnings.length ? `<div class="warn-text small">⚠️ ${c.warnings.map(esc).join(' · ')}</div>` : '<div class="ok-text small">✅ Follows your rules</div>'}
+              <div class="row wrap">
+                <a class="btn small primary" href="${c.url}" download="${esc(c.name)}">💾 Download</a>
+                <button class="btn small" data-edit="${c.id}">✏️ Edit</button>
+                <button class="btn small ghost" data-del="${c.id}">✕</button>
+              </div>
+            </div>
+          </article>`).join('') || `
+          <div class="empty">
+            <h2>No clips yet</h2>
+            <p class="muted">Add videos and press "Make clips", or open the editor to make one by hand.</p>
+            <div class="row wrap"><a class="btn primary" href="#/videos">Add videos</a><a class="btn" href="#/editor">Open editor</a></div>
+          </div>`}
+      </div>
+    </section>`;
+
+  if ($('#copyTags')) $('#copyTags').onclick = () => copy(s.tags);
+  if ($('#zip')) $('#zip').onclick = downloadZip;
+  $$('[data-edit]').forEach((b) => (b.onclick = () => openClipInEditor(b.dataset.edit)));
+  $$('[data-del]').forEach((b) => (b.onclick = () => {
+    if (!confirm('Delete this clip?')) return;
+    const c = state.clips.find((x) => x.id === b.dataset.del);
+    URL.revokeObjectURL(c.url);
+    state.clips = state.clips.filter((x) => x !== c);
+    updateBadges();
+    renderClips();
+  }));
+}
+
+async function downloadZip() {
+  const btn = $('#zip');
+  btn.disabled = true;
+  btn.textContent = '⏳ Making ZIP...';
+  try {
+    const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
+    const zip = new JSZip();
+    const used = new Set();
+    for (const c of state.clips) {
+      let name = c.name, n = 2;
+      while (used.has(name)) name = c.name.replace(/(\.\w+)$/, `_${n++}$1`);
+      used.add(name);
+      zip.file(name, c.blob);
+    }
+    const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `clips_${new Date().toISOString().slice(0, 10)}.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  } catch (err) {
+    toast('Could not make the ZIP: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '📦 Download all (ZIP)';
+  }
+}
+
+async function openClipInEditor(clipId) {
+  if (state.running) { toast('Wait until clip making finishes.', 'error'); return; }
+  const c = state.clips.find((x) => x.id === clipId);
+  const v = state.videos.find((x) => x.id === c.videoId);
+  if (!v) { toast('The original video is no longer loaded.', 'error'); return; }
+  await editor.load(v.file);
+  editor.set(JSON.parse(JSON.stringify(c.editState)));
+  await editor.seek(c.start);
+  state.editing = { videoId: v.id, clipId: c.id, index: c.index };
+  state.tab = 'cut';
+  location.hash = '#/editor';
+}
+
+// ================= 4. EDITOR =================
+
+function renderEditor() {
+  if (state.running) {
+    app.innerHTML = '<section class="page"><div class="empty"><h2>Clips are being made</h2><p class="muted">The editor opens when clip making finishes.</p><a class="btn" href="#/videos">See progress</a></div></section>';
+    return;
+  }
+  const s = store.get();
+  const editingClip = state.editing?.clipId ? state.clips.find((c) => c.id === state.editing.clipId) : null;
+  app.innerHTML = `
+    <section class="page">
+      <div class="hero row between wrap">
+        <div>
+          <span class="step">Step 4</span>
+          <h1>Editor</h1>
+          <p class="muted">${editingClip ? `Editing <b>${esc(editingClip.name)}</b>. Exporting replaces this clip.` : 'Open a video and edit it your way.'}</p>
+        </div>
+        <label class="btn">🎬 Open video<input type="file" accept="video/*" id="edFile" hidden></label>
+      </div>
 
       <div class="editor">
         <div class="stage">
           <div class="canvas-wrap" id="canvasWrap">
-            <label class="drop ${editor.loaded ? 'hidden' : ''}" id="drop">
-              <input type="file" accept="video/*" id="videoFile" hidden>
+            <label class="drop ${editor.loaded ? 'hidden' : ''}" id="edDrop">
+              <input type="file" accept="video/*" id="edFile2" hidden>
               <span class="big-ico">🎬</span>
-              <b>Drop a video here or click to choose</b>
-              <span class="muted">MP4 works best. Your video never leaves your device.</span>
+              <b>Drop a video here or tap to choose</b>
+              <span class="muted small">Or press ✏️ Edit on any clip.</span>
             </label>
           </div>
           <div class="controls ${editor.loaded ? '' : 'disabled'}">
@@ -450,16 +564,12 @@ function renderEditor(campaignId) {
             <input type="range" id="scrub" min="0" max="1000" value="0">
             <span id="timeLbl" class="mono">0:00</span>
           </div>
-          <div class="row wrap small-gap ${editor.loaded ? '' : 'hidden'}">
-            <label class="btn ghost small">🔁 Change video<input type="file" accept="video/*" id="videoFile2" hidden></label>
-            <span class="muted small" id="fileInfo"></span>
-          </div>
         </div>
 
         <div class="side">
           <div class="tabs">
-            ${[['auto', '⚡ Auto'], ['trim', '✂️ Cut'], ['frame', '🖼 Frame'], ['captions', '💬 Captions'], ['text', '🔤 Text'], ['audio', '🎵 Audio'], ['export', '⬇️ Export']]
-              .map(([k, l]) => `<button class="tab ${ed.tab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}
+            ${[['cut', '✂️ Cut'], ['frame', '🖼 Frame'], ['captions', '💬 Captions'], ['text', '🔤 Text'], ['audio', '🎵 Audio'], ['export', '⬇️ Export']]
+              .map(([k, l]) => `<button class="tab ${state.tab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}
           </div>
           <div class="tab-body" id="tabBody"></div>
         </div>
@@ -469,138 +579,73 @@ function renderEditor(campaignId) {
   $('#canvasWrap').prepend(canvas);
   editor.draw();
 
-  $('#campSel').onchange = (e) => { ed.campaignId = e.target.value || null; renderEditor(); };
-  const onFile = async (e) => {
-    const f = e.target.files[0];
+  const openFile = async (f) => {
     if (!f) return;
     try {
       await editor.load(f);
-      ed.clips = []; ed.activeClip = -1; ed.transcript = null; ed.lastBlob = null;
-      const r = c ? rulesFor(c) : null;
-      if (r) editor.set({ aspect: r.aspect || '9:16' });
-      toast('Video loaded ✓', 'ok');
+      const v = { id: uid(), file: f, name: f.name, size: f.size, status: 'Opened in editor', done: true, error: '' };
+      state.videos.push(v);
+      state.editing = { videoId: v.id, clipId: null, index: 1 };
+      editor.set({ aspect: s.aspect, captionStyle: { ...s.captionStyle }, captionsOn: s.captions, progressBar: s.progressBar, watermark: s.noWatermark ? '' : s.watermark, end: Math.min(editor.duration, s.maxSec) });
+      updateBadges();
       renderEditor();
     } catch (err) {
       toast(err.message, 'error');
     }
   };
-  $('#videoFile').onchange = onFile;
-  if ($('#videoFile2')) $('#videoFile2').onchange = onFile;
-  const drop = $('#drop');
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
-  drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) onFile({ target: { files: e.dataTransfer.files } }); };
+  $('#edFile').onchange = (e) => openFile(e.target.files[0]);
+  $('#edFile2').onchange = (e) => openFile(e.target.files[0]);
+  dropzone($('#edDrop'), (files) => openFile(files[0]));
 
-  if (editor.loaded) {
-    $('#fileInfo').textContent = `${editor.file.name} · ${fmtTime(editor.duration)} · ${editor.video.videoWidth}×${editor.video.videoHeight}`;
-  }
   $('#playBtn').onclick = () => (editor.playing ? editor.pause() : editor.play());
-  const scrub = $('#scrub');
-  scrub.oninput = () => {
+  $('#scrub').oninput = (e) => {
     const { start, end } = editor.state;
-    editor.seek(start + (scrub.value / 1000) * (end - start));
+    editor.seek(start + (e.target.value / 1000) * (end - start));
   };
   editor.onTime = (t) => {
-    const { start, end } = editor.state;
     if (!$('#scrub')) return;
+    const { start, end } = editor.state;
     $('#scrub').value = ((t - start) / Math.max(0.01, end - start)) * 1000;
-    $('#timeLbl').textContent = `${fmtTime(t - start)} / ${fmtTime(end - start)}`;
+    $('#timeLbl').textContent = `${fmt(t - start)} / ${fmt(end - start)}`;
     $('#playBtn').textContent = editor.playing ? '❚❚' : '▶';
   };
   editor.onTime(editor.video.currentTime || 0);
-  $$('.tab').forEach((b) => (b.onclick = () => { ed.tab = b.dataset.tab; renderEditor(); }));
+  $$('.tab').forEach((b) => (b.onclick = () => { state.tab = b.dataset.tab; renderEditor(); }));
   renderTab();
-}
-
-function campaignStrip(c) {
-  const r = rulesFor(c);
-  return `
-    <div class="strip">
-      <b>${esc(c.title)}</b>
-      <span class="chip">${r.minSec ?? '?'}–${r.maxSec ?? '?'} sec</span>
-      <span class="chip">${esc(r.aspect)}</span>
-      <span class="chip">${r.captions ? 'Captions required' : 'Captions optional'}</span>
-      ${r.noWatermark ? '<span class="chip warn">No watermark</span>' : ''}
-      ${r.musicAllowed === false ? '<span class="chip warn">No music</span>' : ''}
-      <a href="#/campaign/${encodeURIComponent(c.id)}" class="small">View rules</a>
-    </div>`;
-}
-
-function needVideo() {
-  return '<p class="muted">Upload a video on the left first.</p>';
 }
 
 function renderTab() {
   const body = $('#tabBody');
-  const s = editor.state;
-  const c = ed.campaignId ? store.getCampaign(ed.campaignId) : null;
-  const settings = store.getSettings();
+  const st = editor.state;
+  const s = store.get();
+  if (!editor.loaded) { body.innerHTML = '<p class="muted">Open a video first.</p>'; return; }
 
-  if (ed.tab === 'auto') {
-    const r = c ? rulesFor(c) : null;
-    const minS = r?.minSec ?? 20, maxS = r?.maxSec ?? 60;
-    body.innerHTML = `
-      ${!c ? '<p class="note">Pick a campaign above so edits follow its rules. Without one, defaults are used (20-60 sec, 9:16, captions).</p>' : ''}
-      <div class="form">
-        <div class="row">
-          <label>Min sec<input type="number" id="aMin" value="${minS}" min="1"></label>
-          <label>Max sec<input type="number" id="aMax" value="${maxS}" min="1"></label>
-        </div>
-        <label>How to make the clip
-          <select id="aMode">
-            <option value="ai" ${settings.anthropicKey ? 'selected' : ''}>🤖 AI picks the best moments (needs API key)</option>
-            <option value="from" ${settings.anthropicKey ? '' : 'selected'}>⏱ Start from the current position</option>
-          </select>
-        </label>
-        <label id="aCountL">Number of clips<input type="number" id="aCount" value="3" min="1" max="10"></label>
-        <label class="check"><input type="checkbox" id="aCaps" ${r?.captions !== false ? 'checked' : ''}> Add captions automatically</label>
-        <label class="check"><input type="checkbox" id="aHook" checked> Add hook text at the start (AI mode)</label>
-        <label class="check"><input type="checkbox" id="aBar"> Progress bar at the bottom</label>
-        <button class="btn primary big" id="autoGo" ${editor.loaded && !ed.busy ? '' : 'disabled'}>⚡ Auto Edit</button>
-        <div id="autoStatus" class="status"></div>
-      </div>
-      ${ed.clips.length ? clipsHTML() : ''}
-      ${r?.postCaption || r?.hashtags?.length ? postCaptionHTML(r) : ''}
-      ${!editor.loaded ? needVideo() : ''}`;
-    const syncMode = () => ($('#aCountL').style.display = $('#aMode').value === 'ai' ? '' : 'none');
-    $('#aMode').onchange = syncMode;
-    syncMode();
-    $('#autoGo').onclick = () => autoEdit({
-      minSec: +$('#aMin').value, maxSec: +$('#aMax').value, mode: $('#aMode').value, count: +$('#aCount').value,
-      captions: $('#aCaps').checked, hook: $('#aHook').checked, bar: $('#aBar').checked, campaign: c, rules: r,
-    });
-    bindClips();
-    $$('[data-copy]', body).forEach((b) => (b.onclick = () => copy(b.dataset.copy)));
-    return;
-  }
-
-  if (!editor.loaded) { body.innerHTML = needVideo(); return; }
-
-  if (ed.tab === 'trim') {
+  if (state.tab === 'cut') {
     body.innerHTML = `
       <div class="form">
-        <p class="muted">Set where the clip starts and ends. Use the buttons to take the current position.</p>
+        <p class="muted small">Set where the clip starts and ends. "Set to now" uses the current position.</p>
         <div class="row">
-          <label>Start (sec)<input type="number" step="0.1" id="tStart" value="${s.start.toFixed(1)}"></label>
-          <button class="btn small" id="setStart">⤓ Set to now</button>
+          <label>Start (sec)<input type="number" step="0.1" id="tStart" value="${st.start.toFixed(1)}"></label>
+          <button type="button" class="btn small" id="setStart">⤓ Set to now</button>
         </div>
         <div class="row">
-          <label>End (sec)<input type="number" step="0.1" id="tEnd" value="${s.end.toFixed(1)}"></label>
-          <button class="btn small" id="setEnd">⤒ Set to now</button>
+          <label>End (sec)<input type="number" step="0.1" id="tEnd" value="${st.end.toFixed(1)}"></label>
+          <button type="button" class="btn small" id="setEnd">⤒ Set to now</button>
         </div>
-        <p>Clip length: <b id="tLen">${fmtTime((s.end - s.start) / s.speed)}</b> (after speed)</p>
-        <label>Speed: <b id="spV">${s.speed}x</b><input type="range" id="speed" min="0.5" max="2" step="0.05" value="${s.speed}"></label>
+        <p>Clip length: <b id="tLen">${fmt((st.end - st.start) / st.speed)}</b> <span class="muted small">(rules: ${s.minSec}–${s.maxSec}s)</span></p>
+        <label>Speed: <b id="spV">${st.speed}x</b><input type="range" id="speed" min="0.5" max="2" step="0.05" value="${st.speed}"></label>
         <div class="row wrap">
           <button class="btn small" id="full">Full video</button>
-          <button class="btn small" id="cut30">30s from here</button>
-          <button class="btn small" id="cut60">60s from here</button>
+          <button class="btn small" id="cutMax">${s.maxSec}s from here</button>
         </div>
+        <p class="muted small">Full video length: ${fmt(editor.duration)}</p>
       </div>`;
     const apply = () => {
-      let a = Math.max(0, +$('#tStart').value), b = Math.min(editor.duration, +$('#tEnd').value);
+      const a = Math.max(0, +$('#tStart').value || 0);
+      let b = Math.min(editor.duration, +$('#tEnd').value || 0);
       if (b <= a) b = Math.min(editor.duration, a + 1);
       editor.set({ start: a, end: b });
-      $('#tLen').textContent = fmtTime((b - a) / editor.state.speed);
+      $('#tLen').textContent = fmt((b - a) / editor.state.speed);
       editor.seek(a);
     };
     $('#tStart').onchange = apply;
@@ -608,36 +653,39 @@ function renderTab() {
     $('#setStart').onclick = () => { $('#tStart').value = editor.video.currentTime.toFixed(1); apply(); };
     $('#setEnd').onclick = () => { $('#tEnd').value = editor.video.currentTime.toFixed(1); apply(); };
     $('#full').onclick = () => { $('#tStart').value = 0; $('#tEnd').value = editor.duration.toFixed(1); apply(); };
-    const from = (n) => { const t = editor.video.currentTime; $('#tStart').value = t.toFixed(1); $('#tEnd').value = Math.min(editor.duration, t + n * editor.state.speed).toFixed(1); apply(); };
-    $('#cut30').onclick = () => from(30);
-    $('#cut60').onclick = () => from(60);
+    $('#cutMax').onclick = () => {
+      const t = editor.video.currentTime;
+      $('#tStart').value = t.toFixed(1);
+      $('#tEnd').value = Math.min(editor.duration, t + s.maxSec * editor.state.speed).toFixed(1);
+      apply();
+    };
     $('#speed').oninput = (e) => {
       editor.set({ speed: +e.target.value });
       $('#spV').textContent = editor.state.speed + 'x';
-      $('#tLen').textContent = fmtTime((editor.state.end - editor.state.start) / editor.state.speed);
+      $('#tLen').textContent = fmt((editor.state.end - editor.state.start) / editor.state.speed);
       if (editor.playing) editor.video.playbackRate = editor.state.speed;
     };
     return;
   }
 
-  if (ed.tab === 'frame') {
+  if (state.tab === 'frame') {
     body.innerHTML = `
       <div class="form">
-        <label>Size
-          <div class="seg">${Object.keys(ASPECTS).map((a) => `<button class="${s.aspect === a ? 'on' : ''}" data-aspect="${a}">${a}</button>`).join('')}</div>
+        <label>Format
+          <div class="seg">${Object.keys(ASPECTS).map((a) => `<button type="button" class="${st.aspect === a ? 'on' : ''}" data-aspect="${a}">${a}</button>`).join('')}</div>
         </label>
         <label>Fit
           <div class="seg">
-            <button class="${s.fit === 'fill' ? 'on' : ''}" data-fit="fill">Crop to fill</button>
-            <button class="${s.fit === 'fit' ? 'on' : ''}" data-fit="fit">Full video + blur</button>
+            <button type="button" class="${st.fit === 'fill' ? 'on' : ''}" data-fit="fill">Crop to fill</button>
+            <button type="button" class="${st.fit === 'fit' ? 'on' : ''}" data-fit="fit">Full video + blur</button>
           </div>
         </label>
-        <label>Zoom: <b id="zV">${s.zoom.toFixed(2)}x</b><input type="range" id="zoom" min="1" max="3" step="0.01" value="${s.zoom}"></label>
-        <label>Left ↔ Right<input type="range" id="panX" min="-1" max="1" step="0.01" value="${s.panX}"></label>
-        <label>Up ↕ Down<input type="range" id="panY" min="-1" max="1" step="0.01" value="${s.panY}"></label>
-        <button class="btn small" id="resetFrame">Reset</button>
-        <label>Watermark / your handle (corner)<input id="wm" value="${esc(s.watermark)}" placeholder="@your_handle"></label>
-        <label class="check"><input type="checkbox" id="pbar" ${s.progressBar ? 'checked' : ''}> Progress bar at the bottom</label>
+        <label>Zoom: <b id="zV">${st.zoom.toFixed(2)}x</b><input type="range" id="zoom" min="1" max="3" step="0.01" value="${st.zoom}"></label>
+        <label>Left ↔ Right<input type="range" id="panX" min="-1" max="1" step="0.01" value="${st.panX}"></label>
+        <label>Up ↕ Down<input type="range" id="panY" min="-1" max="1" step="0.01" value="${st.panY}"></label>
+        <button type="button" class="btn small" id="resetFrame">Reset</button>
+        <label>Watermark / your handle ${s.noWatermark ? '<span class="warn-text">(rules say no watermarks)</span>' : ''}<input id="wm" value="${esc(st.watermark)}" placeholder="@your_handle"></label>
+        <label class="check"><input type="checkbox" id="pbar" ${st.progressBar ? 'checked' : ''}> Progress bar at the bottom</label>
       </div>`;
     $$('[data-aspect]', body).forEach((b) => (b.onclick = () => { editor.set({ aspect: b.dataset.aspect }); renderTab(); }));
     $$('[data-fit]', body).forEach((b) => (b.onclick = () => { editor.set({ fit: b.dataset.fit }); renderTab(); }));
@@ -650,23 +698,14 @@ function renderTab() {
     return;
   }
 
-  if (ed.tab === 'captions') {
-    const cs = s.captionStyle;
-    const inClip = s.captions.map((cap, i) => ({ ...cap, i })).filter((cap) => cap.end > s.start && cap.start < s.end);
+  if (state.tab === 'captions') {
+    const cs = st.captionStyle;
+    const inClip = st.captions.map((c, i) => ({ ...c, i })).filter((c) => c.end > st.start && c.start < st.end);
     body.innerHTML = `
       <div class="form">
-        <div class="row">
-          <label>Language
-            <select id="lang">
-              ${[['auto', 'Auto-detect'], ['hindi', 'Hindi'], ['english', 'English'], ['spanish', 'Spanish'], ['urdu', 'Urdu']]
-                .map(([v, l]) => `<option value="${v}" ${settings.captionLanguage === v ? 'selected' : ''}>${l}</option>`).join('')}
-            </select>
-          </label>
-          <label>Words per caption<input type="number" id="wpc" value="3" min="1" max="8"></label>
-        </div>
-        <button class="btn primary" id="genCaps" ${ed.busy ? 'disabled' : ''}>🎙 Generate captions</button>
+        <button class="btn primary" id="genCaps">🎙 Generate captions for this clip</button>
         <div id="capStatus" class="status"></div>
-        <label class="check"><input type="checkbox" id="capsOn" ${s.captionsOn ? 'checked' : ''}> Show captions</label>
+        <label class="check"><input type="checkbox" id="capsOn" ${st.captionsOn ? 'checked' : ''}> Show captions</label>
         <div class="row">
           <label>Size<input type="range" id="cSize" min="30" max="120" value="${cs.size}"></label>
           <label>Position<input type="range" id="cY" min="0.1" max="0.92" step="0.01" value="${cs.y}"></label>
@@ -677,21 +716,35 @@ function renderTab() {
         </div>
         <label class="check"><input type="checkbox" id="cUp" ${cs.upper ? 'checked' : ''}> ALL CAPS</label>
         <label class="check"><input type="checkbox" id="cBox" ${cs.box ? 'checked' : ''}> Black box behind</label>
+        <button class="btn small" id="saveStyle">⭐ Use this style for all new clips</button>
       </div>
       <h3>Captions (${inClip.length}) <button class="btn ghost small" id="addCap">+ Add</button></h3>
       <div class="cap-list">
-        ${inClip.map((cap) => `
-          <div class="cap-item" data-i="${cap.i}">
-            <button class="mono small linkish" data-seek="${cap.start}">${fmtTime(cap.start)}</button>
-            <input value="${esc(cap.text)}" data-text>
+        ${inClip.map((c) => `
+          <div class="cap-item" data-i="${c.i}">
+            <button class="mono small linkish" data-seek>${fmt(c.start - st.start)}</button>
+            <input value="${esc(c.text)}" data-text>
             <button class="btn ghost small" data-del>✕</button>
-          </div>`).join('') || '<p class="muted">No captions yet. Generate them above, or write your own with + Add.</p>'}
+          </div>`).join('') || '<p class="muted small">No captions yet. Generate them above, or add your own.</p>'}
       </div>`;
     $('#genCaps').onclick = async () => {
-      settings.captionLanguage = $('#lang').value;
-      store.saveSettings(settings);
-      await makeCaptions(+$('#wpc').value, (m) => ($('#capStatus') ? ($('#capStatus').textContent = m) : null));
-      renderTab();
+      const btn = $('#genCaps');
+      btn.disabled = true;
+      const status = (m) => $('#capStatus') && ($('#capStatus').textContent = m);
+      try {
+        status('Reading audio...');
+        const audio = await decodeAudio(editor.file);
+        if (!audio) throw new Error('This video has no sound.');
+        const segs = await transcribeSamples(audio.subarray(Math.floor(st.start * RATE), Math.ceil(st.end * RATE)), st.start, { language: s.language, model: s.whisperModel, onProgress: status });
+        const caps = splitIntoCaptions(segs, 3);
+        editor.state.captions = [...editor.state.captions.filter((c) => c.end <= st.start || c.start >= st.end), ...caps].sort((a, b) => a.start - b.start);
+        editor.set({ captionsOn: true });
+        renderTab();
+        toast(caps.length ? `${caps.length} captions added ✓` : 'No speech found.', caps.length ? 'ok' : 'info');
+      } catch (err) {
+        status('❌ ' + err.message);
+        btn.disabled = false;
+      }
     };
     $('#capsOn').onchange = (e) => editor.set({ captionsOn: e.target.checked });
     const style = (k, v) => editor.set({ captionStyle: { ...editor.state.captionStyle, [k]: v } });
@@ -701,11 +754,13 @@ function renderTab() {
     $('#cHi').oninput = (e) => style('highlight', e.target.value);
     $('#cUp').onchange = (e) => style('upper', e.target.checked);
     $('#cBox').onchange = (e) => style('box', e.target.checked);
+    $('#saveStyle').onclick = () => { store.set({ captionStyle: { ...editor.state.captionStyle } }); toast('Caption style saved for new clips ✓', 'ok'); };
     $('#addCap').onclick = () => {
-      const t = editor.video.currentTime;
+      const t = Math.max(st.start, editor.video.currentTime);
       editor.state.captions.push({ start: t, end: t + 1.5, text: 'New caption' });
       editor.state.captions.sort((a, b) => a.start - b.start);
       renderTab();
+      editor.draw();
     };
     $$('.cap-item', body).forEach((row) => {
       const i = +row.dataset.i;
@@ -716,18 +771,19 @@ function renderTab() {
     return;
   }
 
-  if (ed.tab === 'text') {
+  if (state.tab === 'text') {
     body.innerHTML = `
       <div class="form">
         <div class="row"><input id="newText" placeholder="Type text, e.g. Wait for it 😱"><button class="btn primary" id="addText">Add</button></div>
+        <p class="muted small">Tip: a short hook at the top for the first 3 seconds helps people keep watching.</p>
       </div>
       <div class="text-list">
-        ${s.texts.map((t) => `
+        ${st.texts.map((t) => `
           <div class="text-item" data-id="${t.id}">
             <input value="${esc(t.text)}" data-k="text">
             <div class="row">
               <label>Size<input type="range" min="30" max="160" value="${t.size}" data-k="size"></label>
-              <label>Vertical position<input type="range" min="0.05" max="0.95" step="0.01" value="${t.y}" data-k="y"></label>
+              <label>Position<input type="range" min="0.05" max="0.95" step="0.01" value="${t.y}" data-k="y"></label>
             </div>
             <div class="row">
               <label>Color<input type="color" value="${t.color}" data-k="color"></label>
@@ -738,12 +794,12 @@ function renderTab() {
               <label>To (sec)<input type="number" step="0.1" value="${t.end ?? ''}" placeholder="end" data-k="end"></label>
               <button class="btn ghost small" data-del>✕</button>
             </div>
-          </div>`).join('') || '<p class="muted">No text yet.</p>'}
+          </div>`).join('') || '<p class="muted small">No text yet.</p>'}
       </div>`;
     $('#addText').onclick = () => {
       const v = $('#newText').value.trim();
       if (!v) return;
-      editor.addText(v);
+      editor.addText(v, { start: 0, end: 3 });
       renderTab();
     };
     $$('.text-item', body).forEach((row) => {
@@ -763,16 +819,15 @@ function renderTab() {
     return;
   }
 
-  if (ed.tab === 'audio') {
-    const r = c ? rulesFor(c) : null;
+  if (state.tab === 'audio') {
     body.innerHTML = `
       <div class="form">
-        <label>Video volume: <b id="vV">${Math.round(s.volume * 100)}%</b><input type="range" id="vol" min="0" max="2" step="0.05" value="${s.volume}"></label>
-        ${r?.musicAllowed === false ? '<p class="note warn">⚠️ This campaign's rules do not allow music.</p>' : ''}
+        <label>Video volume: <b id="vV">${Math.round(st.volume * 100)}%</b><input type="range" id="vol" min="0" max="2" step="0.05" value="${st.volume}"></label>
+        ${s.noMusic ? '<p class="note warn">⚠️ Your rules say no music.</p>' : ''}
         <label class="btn">🎵 Choose background music<input type="file" accept="audio/*" id="musicFile" hidden></label>
         <p class="muted small">${editor.musicFile ? 'Music: ' + esc(editor.musicFile.name) : 'No music.'}</p>
         ${editor.musicFile ? `
-          <label>Music volume: <b id="mV">${Math.round(s.musicVolume * 100)}%</b><input type="range" id="mvol" min="0" max="1" step="0.01" value="${s.musicVolume}"></label>
+          <label>Music volume: <b id="mV">${Math.round(st.musicVolume * 100)}%</b><input type="range" id="mvol" min="0" max="1" step="0.01" value="${st.musicVolume}"></label>
           <button class="btn ghost small" id="noMusic">Remove music</button>` : ''}
       </div>`;
     $('#vol').oninput = (e) => { editor.set({ volume: +e.target.value }); editor.applyAudioLevels(); $('#vV').textContent = Math.round(e.target.value * 100) + '%'; };
@@ -782,346 +837,45 @@ function renderTab() {
     return;
   }
 
-  if (ed.tab === 'export') {
-    const len = (s.end - s.start) / s.speed;
-    const r = c ? rulesFor(c) : null;
-    const warn = [];
-    if (r?.maxSec && len > r.maxSec + 0.5) warn.push(`Clip is ${len.toFixed(0)}s, the rules allow at most ${r.maxSec}s.`);
-    if (r?.minSec && len < r.minSec - 0.5) warn.push(`Clip is ${len.toFixed(0)}s, the rules require at least ${r.minSec}s.`);
-    if (r?.captions && !s.captions.length) warn.push('The rules require captions, but this clip has none.');
-    if (r?.noWatermark && s.watermark) warn.push('The rules forbid watermarks, but you added one.');
-    if (r?.aspect && r.aspect !== s.aspect) warn.push(`The rules ask for ${r.aspect}, but the clip is ${s.aspect}.`);
+  if (state.tab === 'export') {
+    const len = (st.end - st.start) / st.speed;
+    const warn = ruleWarnings(len, st, s);
+    const replacing = state.editing?.clipId && state.clips.some((c) => c.id === state.editing.clipId);
     body.innerHTML = `
       <div class="form">
-        ${warn.length ? `<div class="note warn">${warn.map((w) => `⚠️ ${esc(w)}`).join('<br>')}</div>` : (c ? '<div class="note ok">✅ The clip looks good for this campaign's rules.</div>' : '')}
-        <p>Clip length: <b>${fmtTime(len)}</b></p>
+        ${warn.length ? `<div class="note warn">${warn.map((w) => `⚠️ ${esc(w)}`).join('<br>')}</div>` : '<div class="note ok">✅ This clip follows your rules.</div>'}
+        <p>Clip length: <b>${fmt(len)}</b></p>
         <label>Quality
           <select id="q">
-            <option value="1920" ${settings.exportHeight === 1920 ? 'selected' : ''}>1080p (best)</option>
-            <option value="1280" ${settings.exportHeight === 1280 ? 'selected' : ''}>720p (fast)</option>
+            <option value="1920" ${s.quality === 1920 ? 'selected' : ''}>1080p (best)</option>
+            <option value="1280" ${s.quality === 1280 ? 'selected' : ''}>720p (faster, smaller)</option>
           </select>
         </label>
-        <p class="muted small">Export takes as long as the clip plays. Keep this tab open and in front. Format: ${esc((Editor.pickMime() || 'webm').split(';')[0])}</p>
-        <button class="btn primary big" id="doExport" ${ed.busy ? 'disabled' : ''}>⬇️ Export video</button>
+        <button class="btn primary big" id="doExport">⬇️ ${replacing ? 'Save changes to clip' : 'Export clip'}</button>
         <div class="progress hidden" id="exProg"><i></i></div>
-        <div id="exResult"></div>
-      </div>
-      ${r ? postCaptionHTML(r) : ''}`;
-    $('#q').onchange = (e) => { settings.exportHeight = +e.target.value; store.saveSettings(settings); };
-    $('#doExport').onclick = () => doExport(+$('#q').value);
-    $$('[data-copy]', body).forEach((b) => (b.onclick = () => copy(b.dataset.copy)));
-    if (ed.lastBlob) showExportResult(ed.lastBlob);
-  }
-}
-
-function postCaptionHTML(r) {
-  const text = r.postCaption || [...(r.hashtags || []), ...(r.mentions || [])].join(' ');
-  if (!text) return '';
-  return `<div class="panel tight"><h4>📝 Post caption (copy into your post)</h4><div class="caption-box"><p>${esc(text)}</p><button class="btn small" data-copy="${esc(text)}">Copy</button></div></div>`;
-}
-
-function clipsHTML() {
-  return `
-    <h3>Clips (${ed.clips.length})</h3>
-    <div class="clips">
-      ${ed.clips.map((cl, i) => `
-        <div class="clip ${i === ed.activeClip ? 'active' : ''}">
-          <div><b>${i + 1}. ${esc(cl.title)}</b><span class="muted small"> ${fmtTime(cl.start)}–${fmtTime(cl.end)} (${(cl.end - cl.start).toFixed(0)}s)</span></div>
-          ${cl.reason ? `<p class="small muted">${esc(cl.reason)}</p>` : ''}
-          <div class="row"><button class="btn small" data-load="${i}">${i === ed.activeClip ? '✓ Open' : 'Open'}</button><button class="btn small primary" data-exp="${i}">⬇️ Export</button></div>
-        </div>`).join('')}
-    </div>`;
-}
-
-function bindClips() {
-  $$('[data-load]').forEach((b) => (b.onclick = () => { loadClip(+b.dataset.load); renderTab(); }));
-  $$('[data-exp]').forEach((b) => (b.onclick = () => { loadClip(+b.dataset.exp); ed.tab = 'export'; renderEditor(); }));
-}
-
-function loadClip(i) {
-  const cl = ed.clips[i];
-  ed.activeClip = i;
-  ed.lastBlob = null;
-  const texts = editor.state.texts.filter((t) => !t.hook);
-  if (cl.hook && ed.useHook) texts.push({ id: uid(), hook: true, text: cl.hook, x: 0.5, y: 0.16, size: 74, color: '#ffffff', bg: true, start: 0, end: 3 });
-  editor.set({ start: cl.start, end: cl.end, texts });
-  editor.seek(cl.start);
-}
-
-async function makeCaptions(wordsPer = 3, status, range = null) {
-  const settings = store.getSettings();
-  const s = editor.state;
-  const want = range || { start: s.start, end: s.end };
-  ed.busy = true;
-  try {
-    let segs;
-    const tr = ed.transcript;
-    if (tr && tr.file === editor.file && tr.start <= want.start + 0.1 && tr.end >= want.end - 0.1 && tr.language === settings.captionLanguage) {
-      segs = tr.segments;
-    } else {
-      segs = await transcribe(editor.file, { start: want.start, end: want.end, language: settings.captionLanguage, model: settings.whisperModel, onProgress: status });
-      ed.transcript = { file: editor.file, start: want.start, end: want.end, segments: segs, language: settings.captionLanguage };
-    }
-    const caps = splitIntoCaptions(segs, wordsPer);
-    // Replace old captions in this range with the new ones
-    editor.state.captions = [...editor.state.captions.filter((cp) => cp.end <= want.start || cp.start >= want.end), ...caps].sort((a, b) => a.start - b.start);
-    editor.draw();
-    status?.(caps.length ? `✓ ${caps.length} captions created` : 'No speech found in the video.');
-    return segs;
-  } catch (err) {
-    status?.('❌ ' + err.message);
-    toast('Captions failed: ' + err.message, 'error');
-    throw err;
-  } finally {
-    ed.busy = false;
-  }
-}
-
-async function autoEdit(o) {
-  const status = (m) => $('#autoStatus') && ($('#autoStatus').textContent = m);
-  const btn = $('#autoGo');
-  btn.disabled = true;
-  ed.useHook = o.hook;
-  try {
-    const minSec = Math.max(1, o.minSec || 20);
-    const maxSec = Math.max(minSec, o.maxSec || 60);
-    editor.set({
-      aspect: o.rules?.aspect || '9:16',
-      fit: 'fill', zoom: 1, panX: 0, panY: 0, speed: 1,
-      progressBar: o.bar,
-      captionsOn: o.captions,
-      watermark: o.rules?.noWatermark ? '' : editor.state.watermark,
-    });
-    editor.state.texts = editor.state.texts.filter((t) => !t.hook);
-    if (o.rules?.overlayText) editor.addText(o.rules.overlayText, { y: 0.1, size: 56 });
-
-    if (o.mode === 'ai') {
-      const settings = store.getSettings();
-      if (!settings.anthropicKey) throw new Error('AI mode needs a Claude API key in Settings, or pick "Start from the current position".');
-      status('1/3 · Listening to the video (transcript)...');
-      const segs = await makeCaptions(3, (m) => status('1/3 · ' + m), { start: 0, end: editor.duration });
-      if (!segs.length) throw new Error('No speech found in the video, so AI cannot pick moments. Use "Start from the current position".');
-      status('2/3 · AI is picking the best moments...');
-      const clips = await pickMoments(settings, { segments: segs, duration: editor.duration, minSec, maxSec, count: o.count, campaign: o.campaign });
-      if (!clips.length) throw new Error('The AI found no good moments.');
-      ed.clips = clips;
-      status('3/3 · Opening the first clip...');
-      loadClip(0);
-      status(`✅ ${clips.length} clips ready. Open each one to check it, then export.`);
-    } else {
-      const start = Math.min(editor.video.currentTime, Math.max(0, editor.duration - minSec));
-      const end = Math.min(editor.duration, start + maxSec);
-      editor.set({ start, end });
-      ed.clips = [{ start, end, title: 'Clip', hook: '', reason: '' }];
-      ed.activeClip = 0;
-      if (o.captions) {
-        status('Generating captions...');
-        await makeCaptions(3, status);
+        <p class="muted small">Export takes about as long as the clip. Keep this tab open.</p>
+      </div>`;
+    $('#q').onchange = (e) => store.set({ quality: +e.target.value });
+    $('#doExport').onclick = async () => {
+      const btn = $('#doExport');
+      btn.disabled = true;
+      btn.textContent = '⏳ Exporting...';
+      $('#exProg').classList.remove('hidden');
+      try {
+        const blob = await editor.export({ longSide: +$('#q').value, onProgress: (x) => { const el = $('#exProg i'); if (el) el.style.width = (x * 100).toFixed(1) + '%'; } });
+        const video = state.videos.find((v) => v.id === state.editing?.videoId) || { id: uid(), name: editor.file.name };
+        const index = replacing ? state.editing.index : state.clips.filter((c) => c.videoId === video.id).length + 1;
+        const clip = addClip({ video, blob, editState: JSON.parse(JSON.stringify(editor.state)), index, replaceId: replacing ? state.editing.clipId : null });
+        state.editing = { videoId: video.id, clipId: clip.id, index };
+        toast(replacing ? 'Clip updated ✓' : 'Clip saved ✓', 'ok');
+        location.hash = '#/clips';
+      } catch (err) {
+        toast('Export failed: ' + err.message, 'error');
+        btn.disabled = false;
+        btn.textContent = '⬇️ Export clip';
       }
-      await editor.seek(start);
-      const len = end - start;
-      status(len < minSec ? `⚠️ The video is only ${len.toFixed(0)}s, the rules require ${minSec}s.` : `✅ Clip ready (${len.toFixed(0)}s). Check the preview, then export.`);
-    }
-  } catch (err) {
-    status('❌ ' + err.message);
-    toast(err.message, 'error');
-  } finally {
-    const keep = $('#autoStatus')?.textContent;
-    renderTab();
-    if (keep) status(keep);
-  }
-}
-
-async function doExport(longSide) {
-  ed.busy = true;
-  const btn = $('#doExport');
-  btn.disabled = true;
-  btn.textContent = '⏳ Exporting...';
-  const prog = $('#exProg');
-  prog.classList.remove('hidden');
-  try {
-    const blob = await editor.export({ longSide, onProgress: (p) => { const el = $('#exProg i'); if (el) el.style.width = (p * 100).toFixed(1) + '%'; } });
-    ed.lastBlob = blob;
-    showExportResult(blob);
-    toast('Video ready ✓', 'ok');
-  } catch (err) {
-    toast('Export failed: ' + err.message, 'error');
-  } finally {
-    ed.busy = false;
-    if ($('#doExport')) { $('#doExport').disabled = false; $('#doExport').textContent = '⬇️ Export again'; }
-  }
-}
-
-function showExportResult(blob) {
-  const box = $('#exResult');
-  if (!box) return;
-  const url = URL.createObjectURL(blob);
-  const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
-  const c = ed.campaignId ? store.getCampaign(ed.campaignId) : null;
-  const name = `${(c?.title || 'clip').replace(/[^a-z0-9]+/gi, '_').slice(0, 40)}_${ed.activeClip + 1 || 1}.${ext}`;
-  box.innerHTML = `
-    <video src="${url}" controls playsinline class="result-video"></video>
-    <div class="row wrap">
-      <a class="btn primary" href="${url}" download="${esc(name)}">💾 Download (${(blob.size / 1e6).toFixed(1)} MB)</a>
-      <button class="btn" id="toTracker">📊 Add to tracker</button>
-    </div>
-    ${ext === 'webm' ? '<p class="muted small">This is a WebM file. Most apps accept it; if one does not, use the latest Chrome, which exports MP4.</p>' : ''}`;
-  $('#toTracker').onclick = () => {
-    const list = store.getSubmissions();
-    list.unshift({ id: uid(), date: new Date().toISOString().slice(0, 10), campaignId: c?.id || '', campaignTitle: c?.title || '', cpm: c?.cpm ?? null, platform: c?.platforms?.[0] || '', link: '', views: 0, status: 'pending', note: name });
-    store.saveSubmissions(list);
-    toast('Added to tracker. After posting, add the link and views there.', 'ok');
-  };
-}
-
-// ================= TRACKER =================
-
-function renderTracker() {
-  const list = store.getSubmissions();
-  const campaigns = store.getCampaigns();
-  const earn = (x) => (x.cpm != null ? (x.views / 1000) * x.cpm : 0);
-  const total = list.reduce((a, x) => a + earn(x), 0);
-  const views = list.reduce((a, x) => a + (+x.views || 0), 0);
-  const paid = list.filter((x) => x.status === 'paid').reduce((a, x) => a + earn(x), 0);
-  app.innerHTML = `
-    <section class="page">
-      <div class="page-head">
-        <div><h1>Tracker</h1><p class="muted">Track where each clip was posted, its views and earnings. Update views yourself.</p></div>
-        <button class="btn primary" id="addSub">➕ New entry</button>
-      </div>
-      <div class="stats wide">
-        <div><b>${list.length}</b><span>clips</span></div>
-        <div><b>${views.toLocaleString()}</b><span>total views</span></div>
-        <div><b>${money(total)}</b><span>estimated earnings</span></div>
-        <div><b>${money(paid)}</b><span>paid out</span></div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Date</th><th>Campaign</th><th>Platform</th><th>Post link</th><th>Views</th><th>$/1K</th><th>Earned</th><th>Status</th><th></th></tr></thead>
-          <tbody>
-            ${list.map((x) => `
-              <tr data-id="${x.id}">
-                <td><input type="date" value="${esc(x.date)}" data-k="date"></td>
-                <td><select data-k="campaignId"><option value="">—</option>${campaigns.map((c) => `<option value="${esc(c.id)}" ${c.id === x.campaignId ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}${x.campaignId && !campaigns.find((c) => c.id === x.campaignId) ? `<option selected value="${esc(x.campaignId)}">${esc(x.campaignTitle)}</option>` : ''}</select></td>
-                <td><input value="${esc(x.platform)}" data-k="platform" placeholder="TikTok"></td>
-                <td class="linkcell"><input value="${esc(x.link)}" data-k="link" placeholder="https://...">${safeUrl(x.link) ? `<a href="${esc(safeUrl(x.link))}" target="_blank" rel="noopener noreferrer">↗</a>` : ''}</td>
-                <td><input type="number" min="0" value="${x.views}" data-k="views"></td>
-                <td><input type="number" step="0.01" value="${x.cpm ?? ''}" data-k="cpm"></td>
-                <td class="earn">${money(earn(x))}</td>
-                <td><select data-k="status">${['pending', 'approved', 'rejected', 'paid'].map((s) => `<option ${s === x.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
-                <td><button class="btn ghost small" data-del>✕</button></td>
-              </tr>`).join('') || '<tr><td colspan="9" class="muted center">No entries yet. Export a clip in the Editor and click "Add to tracker", or use ➕ New entry.</td></tr>'}
-          </tbody>
-        </table>
-      </div>
-    </section>`;
-  $('#addSub').onclick = () => {
-    const l = store.getSubmissions();
-    l.unshift({ id: uid(), date: new Date().toISOString().slice(0, 10), campaignId: '', campaignTitle: '', cpm: null, platform: '', link: '', views: 0, status: 'pending', note: '' });
-    store.saveSubmissions(l);
-    renderTracker();
-  };
-  $$('tbody tr[data-id]').forEach((tr) => {
-    const id = tr.dataset.id;
-    $$('[data-k]', tr).forEach((inp) => {
-      inp.onchange = () => {
-        const l = store.getSubmissions();
-        const x = l.find((y) => y.id === id);
-        const k = inp.dataset.k;
-        if (k === 'views') x.views = Math.max(0, +inp.value || 0);
-        else if (k === 'cpm') x.cpm = inp.value === '' ? null : +inp.value;
-        else if (k === 'campaignId') {
-          x.campaignId = inp.value;
-          const c = store.getCampaign(inp.value);
-          x.campaignTitle = c?.title || '';
-          if (c?.cpm != null) x.cpm = c.cpm;
-          if (c?.platforms?.[0] && !x.platform) x.platform = c.platforms[0];
-        } else x[k] = inp.value;
-        store.saveSubmissions(l);
-        renderTracker();
-      };
-    });
-    $('[data-del]', tr).onclick = () => {
-      if (!confirm('Delete this entry?')) return;
-      store.saveSubmissions(store.getSubmissions().filter((y) => y.id !== id));
-      renderTracker();
     };
-  });
-}
-
-// ================= SETTINGS =================
-
-function renderSettings() {
-  const s = store.getSettings();
-  app.innerHTML = `
-    <section class="page narrow">
-      <h1>Settings</h1>
-      <p class="muted">Everything here is saved only in your browser and is not shared. Do not save keys on a public or shared computer.</p>
-      <form class="form panel" id="sForm">
-        <h2>🔄 Whop campaigns (Apify)</h2>
-        <p class="small muted">Whop has no official API for these campaigns, so an unofficial Apify scraper is used. Create an account at apify.com, then copy your token from Settings → API & Integrations. Each run uses Apify credits.</p>
-        <label>Apify API token<input name="apifyToken" type="password" value="${esc(s.apifyToken)}" autocomplete="off"></label>
-        <label>Scraper (actor) name<input name="apifyActor" value="${esc(s.apifyActor)}"></label>
-
-        <h2>🤖 Claude AI</h2>
-        <p class="small muted">Used to explain rules and pick the best moments. Create an account at platform.claude.com → API Keys. It is paid per request.</p>
-        <label>Claude API key<input name="anthropicKey" type="password" value="${esc(s.anthropicKey)}" autocomplete="off" placeholder="sk-ant-..."></label>
-        <label>Model
-          <select name="model">
-            ${[['claude-opus-5-5', 'Claude Opus 5.5 (best, default)'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5 (cheaper)'], ['claude-haiku-5-5', 'Claude Haiku 5.5 (cheapest, fast)']]
-              .map(([v, l]) => `<option value="${v}" ${s.model === v ? 'selected' : ''}>${l}</option>`).join('')}
-          </select>
-        </label>
-
-        <h2>🎙 Captions</h2>
-        <label>Caption model (runs in your browser, free)
-          <select name="whisperModel">
-            ${[['Xenova/whisper-tiny', 'Tiny (~40MB, fast, less accurate)'], ['Xenova/whisper-base', 'Base (~80MB, balanced)'], ['Xenova/whisper-small', 'Small (~250MB, slow, more accurate)']]
-              .map(([v, l]) => `<option value="${v}" ${s.whisperModel === v ? 'selected' : ''}>${l}</option>`).join('')}
-          </select>
-        </label>
-        <div class="row end"><button class="btn primary">Save</button></div>
-      </form>
-
-      <div class="panel">
-        <h2>💾 Backup</h2>
-        <div class="row wrap">
-          <button class="btn" id="backup">Download backup</button>
-          <label class="btn">Restore backup<input type="file" id="restore" accept=".json" hidden></label>
-          <button class="btn danger" id="wipe">Delete all data</button>
-        </div>
-      </div>
-    </section>`;
-  $('#sForm').onsubmit = (e) => {
-    e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
-    store.saveSettings({ ...s, ...Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.trim()])) });
-    toast('Settings saved ✓', 'ok');
-  };
-  $('#backup').onclick = () => {
-    const data = { campaigns: store.getCampaigns(), submissions: store.getSubmissions(), summaries: JSON.parse(localStorage.getItem('cs_summaries') || '{}') };
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-    a.download = `clipstudio-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-  };
-  $('#restore').onchange = async (e) => {
-    try {
-      const d = JSON.parse(await e.target.files[0].text());
-      if (d.campaigns) store.saveCampaigns(d.campaigns);
-      if (d.submissions) store.saveSubmissions(d.submissions);
-      if (d.summaries) localStorage.setItem('cs_summaries', JSON.stringify(d.summaries));
-      toast('Backup restored ✓', 'ok');
-    } catch {
-      toast('Invalid backup file', 'error');
-    }
-  };
-  $('#wipe').onclick = () => {
-    if (!confirm('This deletes all campaigns, tracker entries and settings. Are you sure?')) return;
-    ['cs_campaigns', 'cs_settings', 'cs_submissions', 'cs_summaries'].forEach((k) => localStorage.removeItem(k));
-    toast('All data deleted');
-    renderSettings();
-  };
+  }
 }
 
 route();

@@ -158,6 +158,16 @@ export class Editor {
     }
     await this.video.play();
     this.playing = true;
+    // Browsers pause animation frames in background tabs; timeupdate still fires, so keep going from it.
+    this.video.ontimeupdate = () => {
+      if (!this.playing || !document.hidden) return;
+      this.draw();
+      this.onTime?.(this.video.currentTime);
+      if (this.video.currentTime >= this.state.end || this.video.ended) {
+        this.pause();
+        this._onEnd?.();
+      }
+    };
     this._loop();
   }
 

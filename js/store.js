@@ -1,89 +1,42 @@
-// Simple localStorage storage. All data stays in your browser.
+// Settings saved in this browser (localStorage). Videos and clips are never uploaded anywhere.
 
-const KEYS = {
-  campaigns: 'cs_campaigns',
-  settings: 'cs_settings',
-  submissions: 'cs_submissions',
-  summaries: 'cs_summaries',
-};
+const KEY = 'clipstudio_v2';
 
-function read(key, fallback) {
-  try {
-    const v = localStorage.getItem(key);
-    return v ? JSON.parse(v) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function write(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
-}
-
-export const DEFAULT_SETTINGS = {
-  anthropicKey: '',
-  model: 'claude-opus-5-5',
-  apifyToken: '',
-  apifyActor: 'fayoussef~whop-clipping-campaigns-scraper',
-  exportHeight: 1920,
-  captionLanguage: 'auto',
+export const DEFAULTS = {
+  rulesText: '',
+  minSec: 20,
+  maxSec: 60,
+  aspect: '9:16',
+  captions: true,
+  clipsPerVideo: 3,
+  tags: '',
+  notes: [],
+  noWatermark: false,
+  noMusic: false,
+  watermark: '',
+  progressBar: false,
+  language: 'auto',
   whisperModel: 'Xenova/whisper-base',
+  quality: 1920,
+  captionStyle: { size: 64, color: '#ffffff', highlight: '#ffe600', y: 0.72, upper: true, box: false },
 };
 
 export const store = {
-  getSettings() {
-    return { ...DEFAULT_SETTINGS, ...read(KEYS.settings, {}) };
-  },
-  saveSettings(s) {
-    write(KEYS.settings, s);
-  },
-
-  getCampaigns() {
-    return read(KEYS.campaigns, []);
-  },
-  saveCampaigns(list) {
-    write(KEYS.campaigns, list);
-  },
-  getCampaign(id) {
-    return this.getCampaigns().find((c) => c.id === id) || null;
-  },
-  upsertCampaign(c) {
-    const list = this.getCampaigns();
-    const i = list.findIndex((x) => x.id === c.id);
-    if (i >= 0) list[i] = { ...list[i], ...c };
-    else list.unshift(c);
-    this.saveCampaigns(list);
-  },
-  // Merge newly scraped campaigns without losing favourites.
-  mergeCampaigns(newList) {
-    const old = this.getCampaigns();
-    const byId = new Map(old.map((c) => [c.id, c]));
-    for (const c of newList) {
-      const prev = byId.get(c.id);
-      byId.set(c.id, prev ? { ...c, favorite: prev.favorite } : c);
+  get() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+      return { ...DEFAULTS, ...saved, captionStyle: { ...DEFAULTS.captionStyle, ...(saved.captionStyle || {}) } };
+    } catch {
+      return { ...DEFAULTS };
     }
-    const merged = [...byId.values()];
-    this.saveCampaigns(merged);
-    return merged;
   },
-  deleteCampaign(id) {
-    this.saveCampaigns(this.getCampaigns().filter((c) => c.id !== id));
+  set(patch) {
+    const next = { ...this.get(), ...patch };
+    localStorage.setItem(KEY, JSON.stringify(next));
+    return next;
   },
-
-  getSummary(id) {
-    return read(KEYS.summaries, {})[id] || null;
-  },
-  saveSummary(id, summary) {
-    const all = read(KEYS.summaries, {});
-    all[id] = summary;
-    write(KEYS.summaries, all);
-  },
-
-  getSubmissions() {
-    return read(KEYS.submissions, []);
-  },
-  saveSubmissions(list) {
-    write(KEYS.submissions, list);
+  reset() {
+    localStorage.removeItem(KEY);
   },
 };
 
