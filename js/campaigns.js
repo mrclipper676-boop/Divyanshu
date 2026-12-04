@@ -1,9 +1,9 @@
-// Campaigns laana (Apify scraper / file import / manual) aur unke rules samajhna.
+// Loading campaigns (Apify scraper / file import / manual) and reading their rules.
 
 import { uid } from './store.js';
 
 // ---------- Field dhoondhna ----------
-// Scraper ke output ke field names pakke nahi pata, isliye kai naam try karte hain.
+// The scraper's field names are not documented, so several common names are tried.
 
 function flatten(obj, prefix = '', out = {}, depth = 0) {
   if (!obj || typeof obj !== 'object' || depth > 3) return out;
@@ -73,14 +73,14 @@ export function normalizeCampaign(raw, source = 'import') {
   const title = pick(flat, ['title', 'name', 'campaignName', 'campaign_name', 'campaignTitle', 'headline']);
   const url = pick(flat, ['url', 'campaignUrl', 'campaign_url', 'link', 'whopUrl', 'pageUrl', 'href']);
 
-  // Rules: kai fields mila ke ek text banao
+  // Rules: combine several fields into one text
   const ruleParts = [];
   for (const n of ['rules', 'requirements', 'contentRequirements', 'content_requirements', 'guidelines', 'instructions', 'description', 'brief', 'details', 'about']) {
     const v = pick(flat, [n]);
     const t = toText(v).trim();
     if (t && !ruleParts.includes(t)) ruleParts.push(t);
   }
-  // Agar rules array ke andar objects mein the
+  // Rules given as an array of objects
   for (const n of ['rules', 'requirements']) {
     if (Array.isArray(raw?.[n])) {
       const t = raw[n].map((r) => `• ${typeof r === 'object' ? r.text || r.title || r.description || JSON.stringify(r) : r}`).join('\n');
@@ -113,7 +113,7 @@ export function normalizeCampaign(raw, source = 'import') {
   };
 }
 
-// ---------- Rules se settings nikaalna (bina AI ke) ----------
+// ---------- Extract editor settings from rules (no AI) ----------
 
 export function parseRules(text = '') {
   const t = text.toLowerCase();
@@ -146,15 +146,15 @@ export function parseRules(text = '') {
   out.hashtags = [...new Set((text.match(/#[\p{L}\p{N}_]+/gu) || []))];
   out.mentions = [...new Set((text.match(/(?<![\w.])@[A-Za-z0-9_.]{2,30}/g) || []))];
 
-  if (/no (ai|a\.i\.) voice|no ai generated/.test(t)) out.notes.push('AI voice / AI content allowed nahi hai');
-  if (/no (re-?upload|reposts?)/.test(t)) out.notes.push('Seedha re-upload allowed nahi, edit karna zaroori hai');
-  if (/link in bio/.test(t)) out.notes.push('Bio mein link lagana hai');
-  if (/original audio|keep (the )?audio/.test(t)) out.notes.push('Original audio rakhna hai');
-  if (/no music|without music/.test(t)) out.notes.push('Music mat lagao');
+  if (/no (ai|a\.i\.) voice|no ai generated/.test(t)) out.notes.push('No AI voice / AI-generated content');
+  if (/no (re-?upload|reposts?)/.test(t)) out.notes.push('No plain re-uploads; clips must be edited');
+  if (/link in bio/.test(t)) out.notes.push('Put the link in your bio');
+  if (/original audio|keep (the )?audio/.test(t)) out.notes.push('Keep the original audio');
+  if (/no music|without music/.test(t)) out.notes.push('Do not add music');
   return out;
 }
 
-// ---------- Apify se campaigns laana ----------
+// ---------- Load campaigns from Apify ----------
 
 const APIFY = 'https://api.apify.com/v2';
 
@@ -162,7 +162,7 @@ function actorPath(actor) {
   return encodeURIComponent(actor.trim().replace('/', '~'));
 }
 
-// Naya run chalata hai aur result ka wait karta hai (Apify credits lagte hain, ~5 min tak).
+// Starts a new run and waits for results (uses Apify credits, up to ~5 min).
 export async function runApifyScraper(token, actor, input = {}) {
   const res = await fetch(`${APIFY}/acts/${actorPath(actor)}/run-sync-get-dataset-items?timeout=290`, {
     method: 'POST',
@@ -173,7 +173,7 @@ export async function runApifyScraper(token, actor, input = {}) {
   return res.json();
 }
 
-// Aakhri successful run ka data laata hai (naya run nahi chalata, isliye sasta).
+// Loads the last successful run's data (no new run, so cheaper).
 export async function loadLastApifyRun(token, actor) {
   const res = await fetch(`${APIFY}/acts/${actorPath(actor)}/runs/last/dataset/items?status=SUCCEEDED&clean=true`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -219,7 +219,7 @@ export async function importFile(file) {
 
 export const DEMO_CAMPAIGN = {
   id: 'demo_campaign',
-  title: 'Demo Campaign (sirf test ke liye)',
+  title: 'Demo Campaign (for testing only)',
   brand: 'Demo Brand',
   cpm: 1.5,
   budget: 1000,
@@ -235,13 +235,13 @@ export const DEMO_CAMPAIGN = {
   url: '',
   assetsUrl: '',
   rules:
-    'Ye ek nakli (demo) campaign hai, sirf website test karne ke liye.\n\n' +
-    '• Clips 30-60 seconds ke hone chahiye\n' +
+    'This is a fake (demo) campaign for trying out the website.\n\n' +
+    '• Clips must be 30-60 seconds long\n' +
     '• Vertical 9:16 format\n' +
-    '• Captions / subtitles zaroori hain\n' +
-    '• Caption mein #demobrand aur #clips lagao, @demobrand ko tag karo\n' +
+    '• Captions / subtitles are required\n' +
+    '• Use #demobrand and #clips in the caption and tag @demobrand\n' +
     '• No other watermarks\n' +
-    '• Original audio rakhna hai',
+    '• Keep the original audio',
   source: 'demo',
   raw: null,
   addedAt: Date.now(),

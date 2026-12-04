@@ -1,4 +1,4 @@
-// Apne aap captions: Whisper model browser mein hi chalta hai (pehli baar ~80-150MB download hota hai, fir cache ho jata hai).
+// Auto captions: the Whisper model runs in the browser (first use downloads ~40-250MB, then it is cached).
 
 let asrCache = { model: null, pipe: null };
 
@@ -17,7 +17,7 @@ async function getPipeline(modelName, onProgress) {
   return pipe;
 }
 
-// Video file se 16kHz mono audio nikaalna.
+// Extract 16kHz mono audio from the video file.
 export async function extractAudio(file, start = 0, end = null) {
   const buf = await file.arrayBuffer();
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -39,14 +39,14 @@ export async function extractAudio(file, start = 0, end = null) {
   return rendered.getChannelData(0);
 }
 
-// Transcript: [{start, end, text}] video ke time ke hisaab se.
+// Transcript: [{start, end, text}] in video time.
 export async function transcribe(file, { start = 0, end = null, language = 'auto', model = 'Xenova/whisper-base', onProgress } = {}) {
-  onProgress?.('Audio nikaal rahe hain...');
+  onProgress?.('Extracting audio...');
   const audio = await extractAudio(file, start, end);
   if (!audio.some((v) => Math.abs(v) > 0.001)) return [];
-  onProgress?.('AI model load ho raha hai...');
+  onProgress?.('Loading speech model...');
   const pipe = await getPipeline(model, onProgress);
-  onProgress?.('Awaaz se text bana rahe hain (thoda time lagega)...');
+  onProgress?.('Transcribing speech (this can take a while)...');
   const opts = { return_timestamps: true, chunk_length_s: 30, stride_length_s: 5, task: 'transcribe' };
   if (language !== 'auto') opts.language = language;
   const out = await pipe(audio, opts);
@@ -60,7 +60,7 @@ export async function transcribe(file, { start = 0, end = null, language = 'auto
     }));
 }
 
-// Lambe segments ko chhote captions (2-4 words) mein todna, time ko words ke hisaab se baantna.
+// Split long segments into short captions (a few words each), sharing time by word length.
 export function splitIntoCaptions(segments, maxWords = 3) {
   const out = [];
   for (const seg of segments) {

@@ -1,40 +1,42 @@
 # ClipStudio
 
-Whop Content Rewards ke clipping campaigns dekhne, unke rules samajhne, aur rules ke hisaab se video edit karne ki website.
+A website to browse Whop Content Rewards clipping campaigns, understand their rules, and edit videos to match them.
 
-## Kya kya hai
+**Live site:** https://mrclipper676-boop.github.io/Divyanshu/ (after GitHub Pages is turned on)
 
-1. **Campaigns:** Saare campaigns ek jagah. Search, filter, sort (rate, budget) aur favourite.
-   - Campaign par click karo: saare rules, rate, budget aur links dikhenge.
-   - **AI se samjho:** Claude rules padh ke short mein batata hai kya banana hai, kya nahi, aur post caption likh deta hai.
-2. **Editor:** Video upload karo, fir:
-   - **⚡ Auto Edit:** Campaign ke rules ke hisaab se length, 9:16 size aur captions apne aap. AI mode mein video ke best moments se kai clips bana deta hai.
-   - **Khud edit:** Cut, speed, crop, zoom, blur background, text, captions (edit + style), watermark, music, progress bar.
-   - **Export:** Video aapke browser mein hi banta hai, kahin upload nahi hota. Rules todne par warning dikhti hai.
-3. **Tracker:** Kaunsi clip kahan post ki, views, kamai aur status.
-4. **Settings:** API keys, model, backup.
+## Features
 
-## Campaigns kahan se aate hain
+1. **Campaigns:** All campaigns in one place, with search, filters, sorting (by rate or budget) and favourites.
+   - Click a campaign to see all its rules, rate, budget and links.
+   - **Explain with AI:** Claude reads the rules and tells you in short what to make and what to avoid, and writes a post caption.
+2. **Editor:** Upload a video, then:
+   - **⚡ Auto Edit:** Sets the length, 9:16 size and captions to match the campaign's rules. AI mode makes several clips from the video's best moments.
+   - **Manual editing:** Trim, speed, crop, zoom, blurred background, text, captions (editable and styled), watermark, music and a progress bar.
+   - **Export:** The video is rendered in your browser and never uploaded. You get a warning if the clip breaks a rule.
+3. **Tracker:** Where each clip was posted, its views, earnings and status.
+4. **Settings:** API keys, AI model choice and backups.
 
-Whop ka official API Content Rewards campaigns nahi deta. Isliye:
-- **Apify scraper** (`fayoussef~whop-clipping-campaigns-scraper`): Settings mein Apify token daalo, fir "Whop se naye laao". Ye unofficial hai, kabhi bhi toot sakta hai, aur Apify credits lagte hain.
-- **Khud add karo:** Whop se details copy-paste karo.
-- **File import:** Apify se download ki JSON/CSV.
+## Where campaigns come from
 
-## Chalana
+Whop has no official API for Content Rewards campaigns, so:
+- **Apify scraper** (`fayoussef~whop-clipping-campaigns-scraper`): add your Apify token in Settings, then click "Fetch from Whop". It is unofficial, can break at any time, and uses Apify credits.
+- **Add manually:** copy-paste the details from Whop.
+- **File import:** a JSON/CSV file downloaded from Apify.
 
-Ye simple static website hai, koi build nahi chahiye.
+## Running it locally
+
+It is a plain static website with no build step.
 
 ```bash
 python3 -m http.server 8000
-# fir browser mein http://localhost:8000 kholo
+# then open http://localhost:8000
 ```
 
-GitHub Pages par bhi free chal sakti hai (repo Settings → Pages → branch chuno → root).
+Opening `index.html` directly from disk does not work, because browsers block the scripts it uses when loaded that way.
 
-## Zaroori baatein
+## Notes
 
-- Saara data (campaigns, keys, tracker) sirf aapke browser ke localStorage mein rehta hai.
-- AI ke liye Claude API key chahiye (paid). Captions ka AI (Whisper) browser mein free chalta hai, pehli baar model download hota hai.
-- Export ke liye Chrome ya Edge best hai. Export ke time tab khula rakho.
-- Clips Whop par hamesha khud submit karo. Ye website Whop ki official website nahi hai.
+- All data (campaigns, keys, tracker) is stored only in your browser's localStorage.
+- AI features need a Claude API key (paid). The caption model (Whisper) runs in the browser for free and downloads once on first use.
+- Chrome or Edge is recommended for exporting. Keep the tab open while exporting.
+- Always submit clips on Whop yourself. This is not an official Whop website.

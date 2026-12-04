@@ -1,4 +1,4 @@
-// Simple localStorage storage. Sab data aapke browser mein hi rehta hai.
+// Simple localStorage storage. All data stays in your browser.
 
 const KEYS = {
   campaigns: 'cs_campaigns',
@@ -54,7 +54,7 @@ export const store = {
     else list.unshift(c);
     this.saveCampaigns(list);
   },
-  // Naye scraped campaigns merge karo, purane favourite / manual data mat khoo.
+  // Merge newly scraped campaigns without losing favourites.
   mergeCampaigns(newList) {
     const old = this.getCampaigns();
     const byId = new Map(old.map((c) => [c.id, c]));

@@ -1,5 +1,5 @@
-// Video editor: canvas par preview, aur MediaRecorder se final video banana.
-// Sab kuch aapke browser mein hota hai, video kahin upload nahi hota.
+// Video editor: canvas preview and MediaRecorder export.
+// Everything runs in your browser; the video is never uploaded.
 
 import { uid } from './store.js';
 
@@ -15,14 +15,14 @@ export function defaultState() {
     start: 0,
     end: 0,
     aspect: '9:16',
-    fit: 'fill', // fill = crop karke poora bharo, fit = poori video + blur background
+    fit: 'fill', // fill = crop to fill the frame, fit = full video on a blurred background
     zoom: 1,
     panX: 0, // -1 .. 1
     panY: 0,
     speed: 1,
     volume: 1,
-    texts: [], // {id, text, x, y, size, color, bg, start, end} (start/end clip ke andar seconds mein, end null = poore clip)
-    captions: [], // {start, end, text} video ke time mein
+    texts: [], // {id, text, x, y, size, color, bg, start, end} (start/end in seconds within the clip, null = whole clip)
+    captions: [], // {start, end, text} in video time
     captionsOn: true,
     captionStyle: { size: 64, color: '#ffffff', highlight: '#ffe600', y: 0.72, upper: true, box: false },
     watermark: '',
@@ -61,7 +61,7 @@ export class Editor {
     this.video.src = URL.createObjectURL(file);
     await new Promise((res, rej) => {
       this.video.onloadedmetadata = res;
-      this.video.onerror = () => rej(new Error('Ye video file nahi chal rahi. MP4 (H.264) try karo.'));
+      this.video.onerror = () => rej(new Error('This video file cannot be played. Try an MP4 (H.264) file.'));
     });
     this.duration = this.video.duration;
     const keep = this.state;
@@ -219,7 +219,7 @@ export class Editor {
 
     const tVideo = video.currentTime;
     const tClip = (tVideo - state.start) / state.speed;
-    const unit = H / 1920; // sab sizes 1080x1920 ke hisaab se
+    const unit = H / 1920; // all sizes are relative to 1080x1920
 
     // Text overlays
     for (const t of state.texts) {
@@ -262,7 +262,7 @@ export class Editor {
     }
   }
 
-  // Word-wrap ke saath bold outline wala text. Highlight colour ho to aakhri word us colour mein.
+  // Bold outlined text with word wrap. With a highlight color, the last word uses it.
   _text(text, cx, cy, size, color, bg, maxWidth, highlight) {
     if (!text) return;
     const ctx = this.ctx;
@@ -333,15 +333,15 @@ export class Editor {
   }
 
   async export({ longSide = 1920, onProgress } = {}) {
-    if (!this.loaded) throw new Error('Pehle video upload karo.');
-    if (!window.MediaRecorder) throw new Error('Is browser mein export support nahi hai. Chrome ya Edge use karo.');
+    if (!this.loaded) throw new Error('Upload a video first.');
+    if (!window.MediaRecorder) throw new Error('This browser cannot export video. Use Chrome or Edge.');
     this.pause();
     const prevSize = Math.max(this.canvas.width, this.canvas.height);
     this.setOutputSize(longSide);
     const a = this.ensureAudio();
     await a.ctx.resume();
     this.applyAudioLevels();
-    a.speakers.gain.value = 0; // export ke time speaker se awaaz band
+    a.speakers.gain.value = 0; // mute speakers while exporting
 
     const mime = Editor.pickMime();
     const stream = this.canvas.captureStream(30);

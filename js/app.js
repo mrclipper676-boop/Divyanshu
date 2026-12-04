@@ -46,7 +46,7 @@ function linkOrEmpty(url, label) {
   return u ? `<a class="btn ghost" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${label}</a>` : '';
 }
 function copy(text) {
-  navigator.clipboard?.writeText(text).then(() => toast('Copy ho gaya ✓'), () => toast('Copy nahi hua', 'error'));
+  navigator.clipboard?.writeText(text).then(() => toast('Copied ✓'), () => toast('Could not copy', 'error'));
 }
 function rulesFor(c) {
   const ai = store.getSummary(c.id);
@@ -100,26 +100,26 @@ function renderCampaigns() {
       <div class="page-head">
         <div>
           <h1>Campaigns</h1>
-          <p class="muted">Whop Content Rewards ke clipping campaigns. Kisi bhi campaign par click karo, uske saare rules aur Edit option khulega.</p>
+          <p class="muted">Whop Content Rewards clipping campaigns. Click any campaign to see all its rules and the Edit option.</p>
         </div>
         <div class="row wrap">
-          <button class="btn primary" id="fetchNew">🔄 Whop se naye laao</button>
-          <button class="btn" id="fetchLast">📥 Last scrape laao</button>
-          <button class="btn" id="addManual">➕ Khud add karo</button>
+          <button class="btn primary" id="fetchNew">🔄 Fetch from Whop</button>
+          <button class="btn" id="fetchLast">📥 Load last scrape</button>
+          <button class="btn" id="addManual">➕ Add manually</button>
           <label class="btn">📂 File import<input type="file" id="importFile" accept=".json,.csv" hidden></label>
         </div>
       </div>
 
       <div class="filters">
-        <input type="search" id="q" placeholder="Search: naam, brand, rules..." value="${esc(listState.q)}">
-        <select id="platform"><option value="">Saare platforms</option>${platforms.map((p) => `<option ${p === listState.platform ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+        <input type="search" id="q" placeholder="Search: name, brand, rules..." value="${esc(listState.q)}">
+        <select id="platform"><option value="">All platforms</option>${platforms.map((p) => `<option ${p === listState.platform ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
         <select id="sort">
-          <option value="new" ${listState.sort === 'new' ? 'selected' : ''}>Naye pehle</option>
-          <option value="cpm" ${listState.sort === 'cpm' ? 'selected' : ''}>Sabse zyada rate</option>
-          <option value="left" ${listState.sort === 'left' ? 'selected' : ''}>Sabse zyada budget bacha</option>
-          <option value="pct" ${listState.sort === 'pct' ? 'selected' : ''}>Budget % bacha</option>
+          <option value="new" ${listState.sort === 'new' ? 'selected' : ''}>Newest first</option>
+          <option value="cpm" ${listState.sort === 'cpm' ? 'selected' : ''}>Highest rate</option>
+          <option value="left" ${listState.sort === 'left' ? 'selected' : ''}>Most budget left</option>
+          <option value="pct" ${listState.sort === 'pct' ? 'selected' : ''}>Most budget left (%)</option>
         </select>
-        <label class="check"><input type="checkbox" id="favOnly" ${listState.favOnly ? 'checked' : ''}> ⭐ Sirf favourite</label>
+        <label class="check"><input type="checkbox" id="favOnly" ${listState.favOnly ? 'checked' : ''}> ⭐ Favourites only</label>
       </div>
 
       <div id="grid" class="grid"></div>
@@ -142,19 +142,19 @@ function renderCampaigns() {
     if (!store.getCampaigns().length) {
       grid.innerHTML = `
         <div class="empty">
-          <h2>Abhi koi campaign nahi hai</h2>
-          <p>Campaigns laane ke 3 tarike:</p>
+          <h2>No campaigns yet</h2>
+          <p>Three ways to add campaigns:</p>
           <ol>
-            <li><b>🔄 Whop se naye laao</b>: Settings mein Apify token daalo. Website Whop ke saare live clipping campaigns le aayegi.</li>
-            <li><b>➕ Khud add karo</b>: Whop se campaign ka naam, rate aur rules copy karke yahan paste karo.</li>
-            <li><b>📂 File import</b>: Apify se download ki hui JSON/CSV file daalo.</li>
+            <li><b>🔄 Fetch from Whop</b>: add your Apify token in Settings and the site will pull in all live Whop clipping campaigns.</li>
+            <li><b>➕ Add manually</b>: copy a campaign's name, rate and rules from Whop and paste them here.</li>
+            <li><b>📂 File import</b>: load a JSON/CSV file downloaded from Apify.</li>
           </ol>
-          <button class="btn" id="demo">🧪 Demo campaign se try karo</button>
+          <button class="btn" id="demo">🧪 Try with a demo campaign</button>
         </div>`;
       $('#demo').onclick = () => { store.upsertCampaign({ ...DEMO_CAMPAIGN, addedAt: Date.now() }); renderCampaigns(); };
       return;
     }
-    if (!list.length) { grid.innerHTML = '<p class="muted">Is filter mein koi campaign nahi mila.</p>'; return; }
+    if (!list.length) { grid.innerHTML = '<p class="muted">No campaigns match these filters.</p>'; return; }
     grid.innerHTML = list.map(cardHTML).join('');
     $$('.card[data-id]', grid).forEach((el) => {
       el.onclick = (e) => {
@@ -182,31 +182,31 @@ function renderCampaigns() {
     try {
       const items = await importFile(f);
       store.mergeCampaigns(items);
-      toast(`${items.length} campaigns import ho gaye ✓`, 'ok');
+      toast(`${items.length} campaigns imported ✓`, 'ok');
       renderCampaigns();
     } catch (err) {
-      toast('File samajh nahi aayi: ' + err.message, 'error');
+      toast('Could not read the file: ' + err.message, 'error');
     }
   };
   const apify = async (fn, btn, label) => {
     const s = store.getSettings();
-    if (!s.apifyToken) { toast('Pehle Settings mein Apify token daalo.', 'error'); location.hash = '#/settings'; return; }
+    if (!s.apifyToken) { toast('Add your Apify token in Settings first.', 'error'); location.hash = '#/settings'; return; }
     btn.disabled = true;
     btn.textContent = label;
     try {
       const items = await fn(s.apifyToken, s.apifyActor);
-      if (!Array.isArray(items) || !items.length) throw new Error('Koi campaign nahi mila.');
+      if (!Array.isArray(items) || !items.length) throw new Error('No campaigns found.');
       const list = items.map((x) => normalizeCampaign(x, 'apify'));
       store.mergeCampaigns(list);
-      toast(`${list.length} campaigns aa gaye ✓`, 'ok');
+      toast(`${list.length} campaigns loaded ✓`, 'ok');
       renderCampaigns();
     } catch (err) {
       toast(err.message, 'error');
       renderCampaigns();
     }
   };
-  $('#fetchNew').onclick = (e) => apify((t, a) => runApifyScraper(t, a), e.target, '⏳ Scraper chal raha hai (1-5 min)...');
-  $('#fetchLast').onclick = (e) => apify(loadLastApifyRun, e.target, '⏳ Laa rahe hain...');
+  $('#fetchNew').onclick = (e) => apify((t, a) => runApifyScraper(t, a), e.target, '⏳ Scraper running (1-5 min)...');
+  $('#fetchLast').onclick = (e) => apify(loadLastApifyRun, e.target, '⏳ Loading...');
   draw();
 }
 
@@ -224,7 +224,7 @@ function cardHTML(c) {
       </div>
       <div class="stats">
         <div><b>${c.cpm != null ? money(c.cpm) : '—'}</b><span>per 1K views</span></div>
-        <div><b>${money(remaining(c))}</b><span>budget bacha</span></div>
+        <div><b>${money(remaining(c))}</b><span>budget left</span></div>
         <div><b>${money(c.budget)}</b><span>total budget</span></div>
       </div>
       ${pct != null ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}
@@ -238,13 +238,13 @@ function cardHTML(c) {
 
 function renderCampaignDetail(id) {
   const c = store.getCampaign(id);
-  if (!c) { app.innerHTML = '<section class="page"><p>Campaign nahi mila. <a href="#/campaigns">Wapas jao</a></p></section>'; return; }
+  if (!c) { app.innerHTML = '<section class="page"><p>Campaign not found. <a href="#/campaigns">Go back</a></p></section>'; return; }
   const r = rulesFor(c);
   const ai = store.getSummary(c.id);
   const pct = budgetPct(c);
   app.innerHTML = `
     <section class="page detail">
-      <a href="#/campaigns" class="back">← Saare campaigns</a>
+      <a href="#/campaigns" class="back">← All campaigns</a>
       <div class="detail-head">
         ${c.image ? `<img src="${esc(c.image)}" alt="">` : `<div class="ph big">${esc((c.brand || c.title || '?')[0])}</div>`}
         <div class="grow">
@@ -253,10 +253,10 @@ function renderCampaignDetail(id) {
           <div class="chips">${(c.platforms || []).map((p) => `<span class="chip">${esc(p)}</span>`).join('')}</div>
         </div>
         <div class="col actions">
-          <a class="btn primary big" href="#/editor/${encodeURIComponent(c.id)}">✂️ Is campaign ke liye Edit karo</a>
+          <a class="btn primary big" href="#/editor/${encodeURIComponent(c.id)}">✂️ Edit a video for this campaign</a>
           <div class="row wrap">
-            ${linkOrEmpty(c.url, 'Whop par kholo ↗')}
-            ${linkOrEmpty(c.assetsUrl, 'Content / videos ↗')}
+            ${linkOrEmpty(c.url, 'Open on Whop ↗')}
+            ${linkOrEmpty(c.assetsUrl, 'Source content ↗')}
           </div>
         </div>
       </div>
@@ -264,31 +264,31 @@ function renderCampaignDetail(id) {
       <div class="stats wide">
         <div><b>${money(c.cpm)}</b><span>per 1000 views</span></div>
         <div><b>${money(c.budget)}</b><span>total budget</span></div>
-        <div><b>${money(remaining(c))}</b><span>budget bacha${pct != null ? ` (${pct.toFixed(0)}%)` : ''}</span></div>
+        <div><b>${money(remaining(c))}</b><span>budget left${pct != null ? ` (${pct.toFixed(0)}%)` : ''}</span></div>
         <div><b>${money(c.maxPayout)}</b><span>max payout / clip</span></div>
-        ${c.cpm ? `<div><b>${money((100000 / 1000) * c.cpm)}</b><span>100K views par kamai</span></div>` : ''}
+        ${c.cpm ? `<div><b>${money((100000 / 1000) * c.cpm)}</b><span>earned per 100K views</span></div>` : ''}
         ${c.deadline ? `<div><b>${esc(c.deadline.slice(0, 10))}</b><span>deadline</span></div>` : ''}
       </div>
 
       <div class="two-col">
         <div class="panel">
-          <div class="row between"><h2>📋 Saare rules</h2><button class="btn ghost small" id="copyRules">Copy</button></div>
-          <pre class="rules">${esc(c.rules || 'Is campaign ke rules nahi mile. Whop par kholke dekho, ya "Edit details" se paste karo.')}</pre>
+          <div class="row between"><h2>📋 All rules</h2><button class="btn ghost small" id="copyRules">Copy</button></div>
+          <pre class="rules">${esc(c.rules || 'No rules found for this campaign. Open it on Whop, or paste them in with "Edit details".')}</pre>
         </div>
 
         <div class="panel">
           <div class="row between">
-            <h2>🤖 AI samjhaye</h2>
-            <button class="btn small ${ai ? 'ghost' : 'primary'}" id="aiSum">${ai ? 'Dobara banao' : 'AI se samjho'}</button>
+            <h2>🤖 AI explainer</h2>
+            <button class="btn small ${ai ? 'ghost' : 'primary'}" id="aiSum">${ai ? 'Regenerate' : 'Explain with AI'}</button>
           </div>
-          <div id="aiBox">${ai ? aiSummaryHTML(ai) : '<p class="muted">Button dabao. AI rules padh ke short mein batayega ki kya banana hai, kya nahi karna, aur post ka caption bhi likh dega. (Settings mein Claude API key chahiye.)</p>'}</div>
+          <div id="aiBox">${ai ? aiSummaryHTML(ai) : '<p class="muted">Click the button. The AI reads the rules and tells you in short what to make, what to avoid, and writes a post caption for you. (Needs a Claude API key in Settings.)</p>'}</div>
 
-          <h3>✅ Editor ke liye settings ${r.source === 'ai' ? '(AI se)' : '(rules se apne aap)'}</h3>
+          <h3>✅ Editor settings ${r.source === 'ai' ? '(from AI)' : '(auto-detected from rules)'}</h3>
           <ul class="facts">
             <li>Length: <b>${r.minSec ?? '?'}–${r.maxSec ?? '?'} sec</b></li>
             <li>Size: <b>${esc(r.aspect)}</b></li>
-            <li>Captions: <b>${r.captions ? 'Zaroori' : 'Optional'}</b></li>
-            ${r.noWatermark ? '<li>Watermark: <b>Mat lagao</b></li>' : ''}
+            <li>Captions: <b>${r.captions ? 'Required' : 'Optional'}</b></li>
+            ${r.noWatermark ? '<li>Watermark: <b>Not allowed</b></li>' : ''}
             ${r.hashtags.length ? `<li>Hashtags: <b>${r.hashtags.map(esc).join(' ')}</b></li>` : ''}
             ${r.mentions.length ? `<li>Tag: <b>${r.mentions.map(esc).join(' ')}</b></li>` : ''}
             ${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}
@@ -297,8 +297,8 @@ function renderCampaignDetail(id) {
       </div>
 
       <details class="panel">
-        <summary>Saari details (scraper ka raw data)</summary>
-        <pre class="raw">${esc(c.raw ? JSON.stringify(c.raw, null, 2) : 'Raw data nahi hai (manual campaign).')}</pre>
+        <summary>All details (raw scraper data)</summary>
+        <pre class="raw">${esc(c.raw ? JSON.stringify(c.raw, null, 2) : 'No raw data (added manually).')}</pre>
       </details>
 
       <div class="row wrap">
@@ -310,12 +310,12 @@ function renderCampaignDetail(id) {
   $('#copyRules').onclick = () => copy(c.rules || '');
   $('#editC').onclick = () => openCampaignForm(c);
   $('#delC').onclick = () => {
-    if (confirm('Ye campaign delete karein?')) { store.deleteCampaign(c.id); location.hash = '#/campaigns'; }
+    if (confirm('Delete this campaign?')) { store.deleteCampaign(c.id); location.hash = '#/campaigns'; }
   };
   $('#aiSum').onclick = async (e) => {
     const btn = e.target;
     btn.disabled = true;
-    btn.textContent = '⏳ AI padh raha hai...';
+    btn.textContent = '⏳ AI is reading...';
     try {
       const s = await summarizeCampaign(store.getSettings(), c);
       store.saveSummary(c.id, s);
@@ -324,7 +324,7 @@ function renderCampaignDetail(id) {
     } catch (err) {
       toast(err.message, 'error');
       btn.disabled = false;
-      btn.textContent = 'AI se samjho';
+      btn.textContent = 'Explain with AI';
     }
   };
   $$('[data-copy]').forEach((b) => (b.onclick = () => copy(b.dataset.copy)));
@@ -335,10 +335,10 @@ function aiSummaryHTML(s) {
   return `
     <p class="lead">${esc(s.summary)}</p>
     <p><span class="chip">${esc(s.difficulty)}</span></p>
-    <h4>🎬 Kya banana hai</h4>${list(s.what_to_make)}
+    <h4>🎬 What to make</h4>${list(s.what_to_make)}
     <div class="two-mini">
-      <div><h4>👍 Karo</h4>${list(s.do)}</div>
-      <div><h4>🚫 Mat karo</h4>${list(s.dont)}</div>
+      <div><h4>👍 Do</h4>${list(s.do)}</div>
+      <div><h4>🚫 Don't</h4>${list(s.dont)}</div>
     </div>
     ${s.tips?.length ? `<h4>💡 Tips</h4>${list(s.tips)}` : ''}
     ${s.post_caption ? `<h4>📝 Post caption</h4><div class="caption-box"><p>${esc(s.post_caption)}</p><button class="btn small" data-copy="${esc(s.post_caption)}">Copy</button></div>` : ''}`;
@@ -350,9 +350,9 @@ function openCampaignForm(c = null) {
   dlg.className = 'modal';
   dlg.innerHTML = `
     <form method="dialog" class="form">
-      <h2>${c ? 'Campaign edit karo' : 'Naya campaign'}</h2>
-      <p class="muted">Whop par campaign kholo aur details yahan copy-paste karo.</p>
-      <label>Naam*<input name="title" required value="${esc(d.title)}"></label>
+      <h2>${c ? 'Edit campaign' : 'New campaign'}</h2>
+      <p class="muted">Open the campaign on Whop and copy-paste its details here.</p>
+      <label>Name*<input name="title" required value="${esc(d.title)}"></label>
       <div class="row">
         <label>Brand<input name="brand" value="${esc(d.brand)}"></label>
         <label>Type<input name="type" value="${esc(d.type)}" placeholder="Clipping / UGC"></label>
@@ -362,13 +362,13 @@ function openCampaignForm(c = null) {
         <label>Total budget ($)<input name="budget" type="number" step="0.01" value="${esc(d.budget ?? '')}"></label>
       </div>
       <div class="row">
-        <label>Budget bacha ($)<input name="budgetRemaining" type="number" step="0.01" value="${esc(d.budgetRemaining ?? '')}"></label>
+        <label>Budget left ($)<input name="budgetRemaining" type="number" step="0.01" value="${esc(d.budgetRemaining ?? '')}"></label>
         <label>Max payout / clip ($)<input name="maxPayout" type="number" step="0.01" value="${esc(d.maxPayout ?? '')}"></label>
       </div>
-      <label>Platforms (comma se alag)<input name="platforms" value="${esc((d.platforms || []).join(', '))}" placeholder="TikTok, Instagram, YouTube"></label>
+      <label>Platforms (comma separated)<input name="platforms" value="${esc((d.platforms || []).join(', '))}" placeholder="TikTok, Instagram, YouTube"></label>
       <label>Whop campaign link<input name="url" type="url" value="${esc(d.url)}"></label>
-      <label>Content / source videos link<input name="assetsUrl" type="url" value="${esc(d.assetsUrl)}"></label>
-      <label>Saare rules*<textarea name="rules" rows="10" required>${esc(d.rules)}</textarea></label>
+      <label>Source content link<input name="assetsUrl" type="url" value="${esc(d.assetsUrl)}"></label>
+      <label>All rules*<textarea name="rules" rows="10" required>${esc(d.rules)}</textarea></label>
       <div class="row end">
         <button class="btn" value="cancel" formnovalidate>Cancel</button>
         <button class="btn primary" value="save">Save</button>
@@ -399,7 +399,7 @@ function openCampaignForm(c = null) {
         raw: c?.raw ?? null,
       };
       store.upsertCampaign(item);
-      toast('Save ho gaya ✓', 'ok');
+      toast('Saved ✓', 'ok');
       location.hash = `#/campaign/${encodeURIComponent(item.id)}`;
       route();
     }
@@ -423,11 +423,11 @@ function renderEditor(campaignId) {
       <div class="page-head">
         <div>
           <h1>Video Editor</h1>
-          <p class="muted">Video upload karo. ⚡ Auto Edit rules ke hisaab se edit kar dega, ya baaki tabs se khud edit karo.</p>
+          <p class="muted">Upload a video. ⚡ Auto Edit will edit it to match the rules, or use the other tabs to edit it yourself.</p>
         </div>
         <label class="campaign-pick">Campaign:
           <select id="campSel">
-            <option value="">— koi nahi —</option>
+            <option value="">— none —</option>
             ${campaigns.map((x) => `<option value="${esc(x.id)}" ${x.id === ed.campaignId ? 'selected' : ''}>${esc(x.title)}</option>`).join('')}
           </select>
         </label>
@@ -441,8 +441,8 @@ function renderEditor(campaignId) {
             <label class="drop ${editor.loaded ? 'hidden' : ''}" id="drop">
               <input type="file" accept="video/*" id="videoFile" hidden>
               <span class="big-ico">🎬</span>
-              <b>Video yahan daalo ya click karke chuno</b>
-              <span class="muted">MP4 sabse accha chalta hai. Video aapke phone/computer se bahar nahi jaata.</span>
+              <b>Drop a video here or click to choose</b>
+              <span class="muted">MP4 works best. Your video never leaves your device.</span>
             </label>
           </div>
           <div class="controls ${editor.loaded ? '' : 'disabled'}">
@@ -451,7 +451,7 @@ function renderEditor(campaignId) {
             <span id="timeLbl" class="mono">0:00</span>
           </div>
           <div class="row wrap small-gap ${editor.loaded ? '' : 'hidden'}">
-            <label class="btn ghost small">🔁 Doosri video<input type="file" accept="video/*" id="videoFile2" hidden></label>
+            <label class="btn ghost small">🔁 Change video<input type="file" accept="video/*" id="videoFile2" hidden></label>
             <span class="muted small" id="fileInfo"></span>
           </div>
         </div>
@@ -478,7 +478,7 @@ function renderEditor(campaignId) {
       ed.clips = []; ed.activeClip = -1; ed.transcript = null; ed.lastBlob = null;
       const r = c ? rulesFor(c) : null;
       if (r) editor.set({ aspect: r.aspect || '9:16' });
-      toast('Video load ho gaya ✓', 'ok');
+      toast('Video loaded ✓', 'ok');
       renderEditor();
     } catch (err) {
       toast(err.message, 'error');
@@ -519,15 +519,15 @@ function campaignStrip(c) {
       <b>${esc(c.title)}</b>
       <span class="chip">${r.minSec ?? '?'}–${r.maxSec ?? '?'} sec</span>
       <span class="chip">${esc(r.aspect)}</span>
-      <span class="chip">${r.captions ? 'Captions zaroori' : 'Captions optional'}</span>
+      <span class="chip">${r.captions ? 'Captions required' : 'Captions optional'}</span>
       ${r.noWatermark ? '<span class="chip warn">No watermark</span>' : ''}
       ${r.musicAllowed === false ? '<span class="chip warn">No music</span>' : ''}
-      <a href="#/campaign/${encodeURIComponent(c.id)}" class="small">Rules dekho</a>
+      <a href="#/campaign/${encodeURIComponent(c.id)}" class="small">View rules</a>
     </div>`;
 }
 
 function needVideo() {
-  return '<p class="muted">Pehle left side video upload karo.</p>';
+  return '<p class="muted">Upload a video on the left first.</p>';
 }
 
 function renderTab() {
@@ -540,23 +540,23 @@ function renderTab() {
     const r = c ? rulesFor(c) : null;
     const minS = r?.minSec ?? 20, maxS = r?.maxSec ?? 60;
     body.innerHTML = `
-      ${!c ? '<p class="note">Upar se campaign chuno, taaki rules ke hisaab se edit ho. Bina campaign ke default (20-60 sec, 9:16, captions) lagega.</p>' : ''}
+      ${!c ? '<p class="note">Pick a campaign above so edits follow its rules. Without one, defaults are used (20-60 sec, 9:16, captions).</p>' : ''}
       <div class="form">
         <div class="row">
           <label>Min sec<input type="number" id="aMin" value="${minS}" min="1"></label>
           <label>Max sec<input type="number" id="aMax" value="${maxS}" min="1"></label>
         </div>
-        <label>Kaise clip banaye?
+        <label>How to make the clip
           <select id="aMode">
-            <option value="ai" ${settings.anthropicKey ? 'selected' : ''}>🤖 AI best moments chune (API key chahiye)</option>
-            <option value="from" ${settings.anthropicKey ? '' : 'selected'}>⏱ Jahan abhi video ruka hai wahan se</option>
+            <option value="ai" ${settings.anthropicKey ? 'selected' : ''}>🤖 AI picks the best moments (needs API key)</option>
+            <option value="from" ${settings.anthropicKey ? '' : 'selected'}>⏱ Start from the current position</option>
           </select>
         </label>
-        <label id="aCountL">Kitne clips?<input type="number" id="aCount" value="3" min="1" max="10"></label>
-        <label class="check"><input type="checkbox" id="aCaps" ${r?.captions !== false ? 'checked' : ''}> Apne aap captions lagao</label>
-        <label class="check"><input type="checkbox" id="aHook" checked> Shuru mein hook text lagao (AI mode)</label>
-        <label class="check"><input type="checkbox" id="aBar"> Neeche progress bar</label>
-        <button class="btn primary big" id="autoGo" ${editor.loaded && !ed.busy ? '' : 'disabled'}>⚡ Auto Edit karo</button>
+        <label id="aCountL">Number of clips<input type="number" id="aCount" value="3" min="1" max="10"></label>
+        <label class="check"><input type="checkbox" id="aCaps" ${r?.captions !== false ? 'checked' : ''}> Add captions automatically</label>
+        <label class="check"><input type="checkbox" id="aHook" checked> Add hook text at the start (AI mode)</label>
+        <label class="check"><input type="checkbox" id="aBar"> Progress bar at the bottom</label>
+        <button class="btn primary big" id="autoGo" ${editor.loaded && !ed.busy ? '' : 'disabled'}>⚡ Auto Edit</button>
         <div id="autoStatus" class="status"></div>
       </div>
       ${ed.clips.length ? clipsHTML() : ''}
@@ -579,21 +579,21 @@ function renderTab() {
   if (ed.tab === 'trim') {
     body.innerHTML = `
       <div class="form">
-        <p class="muted">Clip kahan se kahan tak ho. Abhi ki position use karne ke liye button dabao.</p>
+        <p class="muted">Set where the clip starts and ends. Use the buttons to take the current position.</p>
         <div class="row">
           <label>Start (sec)<input type="number" step="0.1" id="tStart" value="${s.start.toFixed(1)}"></label>
-          <button class="btn small" id="setStart">⤓ Yahan se</button>
+          <button class="btn small" id="setStart">⤓ Set to now</button>
         </div>
         <div class="row">
           <label>End (sec)<input type="number" step="0.1" id="tEnd" value="${s.end.toFixed(1)}"></label>
-          <button class="btn small" id="setEnd">⤒ Yahan tak</button>
+          <button class="btn small" id="setEnd">⤒ Set to now</button>
         </div>
-        <p>Clip length: <b id="tLen">${fmtTime((s.end - s.start) / s.speed)}</b> (speed ke baad)</p>
+        <p>Clip length: <b id="tLen">${fmtTime((s.end - s.start) / s.speed)}</b> (after speed)</p>
         <label>Speed: <b id="spV">${s.speed}x</b><input type="range" id="speed" min="0.5" max="2" step="0.05" value="${s.speed}"></label>
         <div class="row wrap">
-          <button class="btn small" id="full">Poori video</button>
-          <button class="btn small" id="cut30">Yahan se 30s</button>
-          <button class="btn small" id="cut60">Yahan se 60s</button>
+          <button class="btn small" id="full">Full video</button>
+          <button class="btn small" id="cut30">30s from here</button>
+          <button class="btn small" id="cut60">60s from here</button>
         </div>
       </div>`;
     const apply = () => {
@@ -626,18 +626,18 @@ function renderTab() {
         <label>Size
           <div class="seg">${Object.keys(ASPECTS).map((a) => `<button class="${s.aspect === a ? 'on' : ''}" data-aspect="${a}">${a}</button>`).join('')}</div>
         </label>
-        <label>Video kaise fit ho
+        <label>Fit
           <div class="seg">
-            <button class="${s.fit === 'fill' ? 'on' : ''}" data-fit="fill">Crop (poora bharo)</button>
-            <button class="${s.fit === 'fit' ? 'on' : ''}" data-fit="fit">Poori video + blur</button>
+            <button class="${s.fit === 'fill' ? 'on' : ''}" data-fit="fill">Crop to fill</button>
+            <button class="${s.fit === 'fit' ? 'on' : ''}" data-fit="fit">Full video + blur</button>
           </div>
         </label>
         <label>Zoom: <b id="zV">${s.zoom.toFixed(2)}x</b><input type="range" id="zoom" min="1" max="3" step="0.01" value="${s.zoom}"></label>
         <label>Left ↔ Right<input type="range" id="panX" min="-1" max="1" step="0.01" value="${s.panX}"></label>
-        <label>Upar ↕ Neeche<input type="range" id="panY" min="-1" max="1" step="0.01" value="${s.panY}"></label>
+        <label>Up ↕ Down<input type="range" id="panY" min="-1" max="1" step="0.01" value="${s.panY}"></label>
         <button class="btn small" id="resetFrame">Reset</button>
-        <label>Watermark / apna naam (corner mein)<input id="wm" value="${esc(s.watermark)}" placeholder="@aapka_handle"></label>
-        <label class="check"><input type="checkbox" id="pbar" ${s.progressBar ? 'checked' : ''}> Neeche progress bar</label>
+        <label>Watermark / your handle (corner)<input id="wm" value="${esc(s.watermark)}" placeholder="@your_handle"></label>
+        <label class="check"><input type="checkbox" id="pbar" ${s.progressBar ? 'checked' : ''}> Progress bar at the bottom</label>
       </div>`;
     $$('[data-aspect]', body).forEach((b) => (b.onclick = () => { editor.set({ aspect: b.dataset.aspect }); renderTab(); }));
     $$('[data-fit]', body).forEach((b) => (b.onclick = () => { editor.set({ fit: b.dataset.fit }); renderTab(); }));
@@ -656,27 +656,27 @@ function renderTab() {
     body.innerHTML = `
       <div class="form">
         <div class="row">
-          <label>Bhasha
+          <label>Language
             <select id="lang">
-              ${[['auto', 'Apne aap pehchano'], ['hindi', 'Hindi'], ['english', 'English'], ['spanish', 'Spanish'], ['urdu', 'Urdu']]
+              ${[['auto', 'Auto-detect'], ['hindi', 'Hindi'], ['english', 'English'], ['spanish', 'Spanish'], ['urdu', 'Urdu']]
                 .map(([v, l]) => `<option value="${v}" ${settings.captionLanguage === v ? 'selected' : ''}>${l}</option>`).join('')}
             </select>
           </label>
-          <label>Words / caption<input type="number" id="wpc" value="3" min="1" max="8"></label>
+          <label>Words per caption<input type="number" id="wpc" value="3" min="1" max="8"></label>
         </div>
-        <button class="btn primary" id="genCaps" ${ed.busy ? 'disabled' : ''}>🎙 Captions apne aap banao</button>
+        <button class="btn primary" id="genCaps" ${ed.busy ? 'disabled' : ''}>🎙 Generate captions</button>
         <div id="capStatus" class="status"></div>
-        <label class="check"><input type="checkbox" id="capsOn" ${s.captionsOn ? 'checked' : ''}> Captions dikhao</label>
+        <label class="check"><input type="checkbox" id="capsOn" ${s.captionsOn ? 'checked' : ''}> Show captions</label>
         <div class="row">
           <label>Size<input type="range" id="cSize" min="30" max="120" value="${cs.size}"></label>
           <label>Position<input type="range" id="cY" min="0.1" max="0.92" step="0.01" value="${cs.y}"></label>
         </div>
         <div class="row">
-          <label>Colour<input type="color" id="cColor" value="${cs.color}"></label>
+          <label>Color<input type="color" id="cColor" value="${cs.color}"></label>
           <label>Highlight<input type="color" id="cHi" value="${cs.highlight}"></label>
         </div>
-        <label class="check"><input type="checkbox" id="cUp" ${cs.upper ? 'checked' : ''}> CAPITAL letters</label>
-        <label class="check"><input type="checkbox" id="cBox" ${cs.box ? 'checked' : ''}> Kaala box peeche</label>
+        <label class="check"><input type="checkbox" id="cUp" ${cs.upper ? 'checked' : ''}> ALL CAPS</label>
+        <label class="check"><input type="checkbox" id="cBox" ${cs.box ? 'checked' : ''}> Black box behind</label>
       </div>
       <h3>Captions (${inClip.length}) <button class="btn ghost small" id="addCap">+ Add</button></h3>
       <div class="cap-list">
@@ -685,7 +685,7 @@ function renderTab() {
             <button class="mono small linkish" data-seek="${cap.start}">${fmtTime(cap.start)}</button>
             <input value="${esc(cap.text)}" data-text>
             <button class="btn ghost small" data-del>✕</button>
-          </div>`).join('') || '<p class="muted">Abhi koi caption nahi. Upar button se banao ya + Add se khud likho.</p>'}
+          </div>`).join('') || '<p class="muted">No captions yet. Generate them above, or write your own with + Add.</p>'}
       </div>`;
     $('#genCaps').onclick = async () => {
       settings.captionLanguage = $('#lang').value;
@@ -703,7 +703,7 @@ function renderTab() {
     $('#cBox').onchange = (e) => style('box', e.target.checked);
     $('#addCap').onclick = () => {
       const t = editor.video.currentTime;
-      editor.state.captions.push({ start: t, end: t + 1.5, text: 'Naya caption' });
+      editor.state.captions.push({ start: t, end: t + 1.5, text: 'New caption' });
       editor.state.captions.sort((a, b) => a.start - b.start);
       renderTab();
     };
@@ -719,7 +719,7 @@ function renderTab() {
   if (ed.tab === 'text') {
     body.innerHTML = `
       <div class="form">
-        <div class="row"><input id="newText" placeholder="Text likho, jaise: Wait for it 😱"><button class="btn primary" id="addText">Add</button></div>
+        <div class="row"><input id="newText" placeholder="Type text, e.g. Wait for it 😱"><button class="btn primary" id="addText">Add</button></div>
       </div>
       <div class="text-list">
         ${s.texts.map((t) => `
@@ -727,18 +727,18 @@ function renderTab() {
             <input value="${esc(t.text)}" data-k="text">
             <div class="row">
               <label>Size<input type="range" min="30" max="160" value="${t.size}" data-k="size"></label>
-              <label>Upar-neeche<input type="range" min="0.05" max="0.95" step="0.01" value="${t.y}" data-k="y"></label>
+              <label>Vertical position<input type="range" min="0.05" max="0.95" step="0.01" value="${t.y}" data-k="y"></label>
             </div>
             <div class="row">
-              <label>Colour<input type="color" value="${t.color}" data-k="color"></label>
+              <label>Color<input type="color" value="${t.color}" data-k="color"></label>
               <label class="check"><input type="checkbox" ${t.bg ? 'checked' : ''} data-k="bg"> Box</label>
             </div>
             <div class="row">
-              <label>Kab se (sec)<input type="number" step="0.1" value="${t.start ?? ''}" placeholder="shuru" data-k="start"></label>
-              <label>Kab tak (sec)<input type="number" step="0.1" value="${t.end ?? ''}" placeholder="end" data-k="end"></label>
+              <label>From (sec)<input type="number" step="0.1" value="${t.start ?? ''}" placeholder="start" data-k="start"></label>
+              <label>To (sec)<input type="number" step="0.1" value="${t.end ?? ''}" placeholder="end" data-k="end"></label>
               <button class="btn ghost small" data-del>✕</button>
             </div>
-          </div>`).join('') || '<p class="muted">Koi text nahi hai.</p>'}
+          </div>`).join('') || '<p class="muted">No text yet.</p>'}
       </div>`;
     $('#addText').onclick = () => {
       const v = $('#newText').value.trim();
@@ -767,13 +767,13 @@ function renderTab() {
     const r = c ? rulesFor(c) : null;
     body.innerHTML = `
       <div class="form">
-        <label>Video ki awaaz: <b id="vV">${Math.round(s.volume * 100)}%</b><input type="range" id="vol" min="0" max="2" step="0.05" value="${s.volume}"></label>
-        ${r?.musicAllowed === false ? '<p class="note warn">⚠️ Is campaign ke rules mein music allowed nahi hai.</p>' : ''}
-        <label class="btn">🎵 Background music chuno<input type="file" accept="audio/*" id="musicFile" hidden></label>
-        <p class="muted small">${editor.musicFile ? 'Music: ' + esc(editor.musicFile.name) : 'Koi music nahi.'}</p>
+        <label>Video volume: <b id="vV">${Math.round(s.volume * 100)}%</b><input type="range" id="vol" min="0" max="2" step="0.05" value="${s.volume}"></label>
+        ${r?.musicAllowed === false ? '<p class="note warn">⚠️ This campaign's rules do not allow music.</p>' : ''}
+        <label class="btn">🎵 Choose background music<input type="file" accept="audio/*" id="musicFile" hidden></label>
+        <p class="muted small">${editor.musicFile ? 'Music: ' + esc(editor.musicFile.name) : 'No music.'}</p>
         ${editor.musicFile ? `
-          <label>Music ki awaaz: <b id="mV">${Math.round(s.musicVolume * 100)}%</b><input type="range" id="mvol" min="0" max="1" step="0.01" value="${s.musicVolume}"></label>
-          <button class="btn ghost small" id="noMusic">Music hatao</button>` : ''}
+          <label>Music volume: <b id="mV">${Math.round(s.musicVolume * 100)}%</b><input type="range" id="mvol" min="0" max="1" step="0.01" value="${s.musicVolume}"></label>
+          <button class="btn ghost small" id="noMusic">Remove music</button>` : ''}
       </div>`;
     $('#vol').oninput = (e) => { editor.set({ volume: +e.target.value }); editor.applyAudioLevels(); $('#vV').textContent = Math.round(e.target.value * 100) + '%'; };
     $('#musicFile').onchange = (e) => { editor.loadMusic(e.target.files[0]); renderTab(); };
@@ -786,14 +786,14 @@ function renderTab() {
     const len = (s.end - s.start) / s.speed;
     const r = c ? rulesFor(c) : null;
     const warn = [];
-    if (r?.maxSec && len > r.maxSec + 0.5) warn.push(`Clip ${len.toFixed(0)}s ki hai, rule max ${r.maxSec}s hai.`);
-    if (r?.minSec && len < r.minSec - 0.5) warn.push(`Clip ${len.toFixed(0)}s ki hai, rule min ${r.minSec}s hai.`);
-    if (r?.captions && !s.captions.length) warn.push('Rules mein captions zaroori hain, par abhi captions nahi hain.');
-    if (r?.noWatermark && s.watermark) warn.push('Rules mein watermark mana hai, par aapne watermark lagaya hai.');
-    if (r?.aspect && r.aspect !== s.aspect) warn.push(`Rules ${r.aspect} maangte hain, abhi ${s.aspect} hai.`);
+    if (r?.maxSec && len > r.maxSec + 0.5) warn.push(`Clip is ${len.toFixed(0)}s, the rules allow at most ${r.maxSec}s.`);
+    if (r?.minSec && len < r.minSec - 0.5) warn.push(`Clip is ${len.toFixed(0)}s, the rules require at least ${r.minSec}s.`);
+    if (r?.captions && !s.captions.length) warn.push('The rules require captions, but this clip has none.');
+    if (r?.noWatermark && s.watermark) warn.push('The rules forbid watermarks, but you added one.');
+    if (r?.aspect && r.aspect !== s.aspect) warn.push(`The rules ask for ${r.aspect}, but the clip is ${s.aspect}.`);
     body.innerHTML = `
       <div class="form">
-        ${warn.length ? `<div class="note warn">${warn.map((w) => `⚠️ ${esc(w)}`).join('<br>')}</div>` : (c ? '<div class="note ok">✅ Clip rules ke hisaab se theek lag rahi hai.</div>' : '')}
+        ${warn.length ? `<div class="note warn">${warn.map((w) => `⚠️ ${esc(w)}`).join('<br>')}</div>` : (c ? '<div class="note ok">✅ The clip looks good for this campaign's rules.</div>' : '')}
         <p>Clip length: <b>${fmtTime(len)}</b></p>
         <label>Quality
           <select id="q">
@@ -801,8 +801,8 @@ function renderTab() {
             <option value="1280" ${settings.exportHeight === 1280 ? 'selected' : ''}>720p (fast)</option>
           </select>
         </label>
-        <p class="muted small">Export utna hi time lega jitni clip lambi hai. Is tab ko khula rakho, doosre tab par mat jao. Format: ${esc((Editor.pickMime() || 'webm').split(';')[0])}</p>
-        <button class="btn primary big" id="doExport" ${ed.busy ? 'disabled' : ''}>⬇️ Video banao</button>
+        <p class="muted small">Export takes as long as the clip plays. Keep this tab open and in front. Format: ${esc((Editor.pickMime() || 'webm').split(';')[0])}</p>
+        <button class="btn primary big" id="doExport" ${ed.busy ? 'disabled' : ''}>⬇️ Export video</button>
         <div class="progress hidden" id="exProg"><i></i></div>
         <div id="exResult"></div>
       </div>
@@ -817,7 +817,7 @@ function renderTab() {
 function postCaptionHTML(r) {
   const text = r.postCaption || [...(r.hashtags || []), ...(r.mentions || [])].join(' ');
   if (!text) return '';
-  return `<div class="panel tight"><h4>📝 Post caption (copy karke post mein daalo)</h4><div class="caption-box"><p>${esc(text)}</p><button class="btn small" data-copy="${esc(text)}">Copy</button></div></div>`;
+  return `<div class="panel tight"><h4>📝 Post caption (copy into your post)</h4><div class="caption-box"><p>${esc(text)}</p><button class="btn small" data-copy="${esc(text)}">Copy</button></div></div>`;
 }
 
 function clipsHTML() {
@@ -828,7 +828,7 @@ function clipsHTML() {
         <div class="clip ${i === ed.activeClip ? 'active' : ''}">
           <div><b>${i + 1}. ${esc(cl.title)}</b><span class="muted small"> ${fmtTime(cl.start)}–${fmtTime(cl.end)} (${(cl.end - cl.start).toFixed(0)}s)</span></div>
           ${cl.reason ? `<p class="small muted">${esc(cl.reason)}</p>` : ''}
-          <div class="row"><button class="btn small" data-load="${i}">${i === ed.activeClip ? '✓ Khula hai' : 'Kholo'}</button><button class="btn small primary" data-exp="${i}">⬇️ Export</button></div>
+          <div class="row"><button class="btn small" data-load="${i}">${i === ed.activeClip ? '✓ Open' : 'Open'}</button><button class="btn small primary" data-exp="${i}">⬇️ Export</button></div>
         </div>`).join('')}
     </div>`;
 }
@@ -863,14 +863,14 @@ async function makeCaptions(wordsPer = 3, status, range = null) {
       ed.transcript = { file: editor.file, start: want.start, end: want.end, segments: segs, language: settings.captionLanguage };
     }
     const caps = splitIntoCaptions(segs, wordsPer);
-    // Is range ke purane captions hatao, naye lagao
+    // Replace old captions in this range with the new ones
     editor.state.captions = [...editor.state.captions.filter((cp) => cp.end <= want.start || cp.start >= want.end), ...caps].sort((a, b) => a.start - b.start);
     editor.draw();
-    status?.(caps.length ? `✓ ${caps.length} captions ban gaye` : 'Video mein bolne ki awaaz nahi mili.');
+    status?.(caps.length ? `✓ ${caps.length} captions created` : 'No speech found in the video.');
     return segs;
   } catch (err) {
     status?.('❌ ' + err.message);
-    toast('Captions nahi bane: ' + err.message, 'error');
+    toast('Captions failed: ' + err.message, 'error');
     throw err;
   } finally {
     ed.busy = false;
@@ -897,17 +897,17 @@ async function autoEdit(o) {
 
     if (o.mode === 'ai') {
       const settings = store.getSettings();
-      if (!settings.anthropicKey) throw new Error('AI mode ke liye Settings mein Claude API key daalo, ya "Jahan abhi video ruka hai" mode chuno.');
-      status('1/3 · Video sun rahe hain (transcript)...');
+      if (!settings.anthropicKey) throw new Error('AI mode needs a Claude API key in Settings, or pick "Start from the current position".');
+      status('1/3 · Listening to the video (transcript)...');
       const segs = await makeCaptions(3, (m) => status('1/3 · ' + m), { start: 0, end: editor.duration });
-      if (!segs.length) throw new Error('Video mein bolne ki awaaz nahi mili, AI moments nahi chun sakta. "Jahan abhi video ruka hai" mode use karo.');
-      status('2/3 · AI best moments chun raha hai...');
+      if (!segs.length) throw new Error('No speech found in the video, so AI cannot pick moments. Use "Start from the current position".');
+      status('2/3 · AI is picking the best moments...');
       const clips = await pickMoments(settings, { segments: segs, duration: editor.duration, minSec, maxSec, count: o.count, campaign: o.campaign });
-      if (!clips.length) throw new Error('AI ko koi accha moment nahi mila.');
+      if (!clips.length) throw new Error('The AI found no good moments.');
       ed.clips = clips;
-      status('3/3 · Pehla clip khol rahe hain...');
+      status('3/3 · Opening the first clip...');
       loadClip(0);
-      status(`✅ ${clips.length} clips ready. Har clip ko khol ke check karo, fir Export karo.`);
+      status(`✅ ${clips.length} clips ready. Open each one to check it, then export.`);
     } else {
       const start = Math.min(editor.video.currentTime, Math.max(0, editor.duration - minSec));
       const end = Math.min(editor.duration, start + maxSec);
@@ -915,12 +915,12 @@ async function autoEdit(o) {
       ed.clips = [{ start, end, title: 'Clip', hook: '', reason: '' }];
       ed.activeClip = 0;
       if (o.captions) {
-        status('Captions bana rahe hain...');
+        status('Generating captions...');
         await makeCaptions(3, status);
       }
       await editor.seek(start);
       const len = end - start;
-      status(len < minSec ? `⚠️ Video sirf ${len.toFixed(0)}s ki hai, rule ${minSec}s maangta hai.` : `✅ Clip ready (${len.toFixed(0)}s). Preview dekho, fir Export karo.`);
+      status(len < minSec ? `⚠️ The video is only ${len.toFixed(0)}s, the rules require ${minSec}s.` : `✅ Clip ready (${len.toFixed(0)}s). Check the preview, then export.`);
     }
   } catch (err) {
     status('❌ ' + err.message);
@@ -936,7 +936,7 @@ async function doExport(longSide) {
   ed.busy = true;
   const btn = $('#doExport');
   btn.disabled = true;
-  btn.textContent = '⏳ Video ban raha hai...';
+  btn.textContent = '⏳ Exporting...';
   const prog = $('#exProg');
   prog.classList.remove('hidden');
   try {
@@ -945,10 +945,10 @@ async function doExport(longSide) {
     showExportResult(blob);
     toast('Video ready ✓', 'ok');
   } catch (err) {
-    toast('Export nahi hua: ' + err.message, 'error');
+    toast('Export failed: ' + err.message, 'error');
   } finally {
     ed.busy = false;
-    if ($('#doExport')) { $('#doExport').disabled = false; $('#doExport').textContent = '⬇️ Dobara banao'; }
+    if ($('#doExport')) { $('#doExport').disabled = false; $('#doExport').textContent = '⬇️ Export again'; }
   }
 }
 
@@ -963,14 +963,14 @@ function showExportResult(blob) {
     <video src="${url}" controls playsinline class="result-video"></video>
     <div class="row wrap">
       <a class="btn primary" href="${url}" download="${esc(name)}">💾 Download (${(blob.size / 1e6).toFixed(1)} MB)</a>
-      <button class="btn" id="toTracker">📊 Tracker mein add karo</button>
+      <button class="btn" id="toTracker">📊 Add to tracker</button>
     </div>
-    ${ext === 'webm' ? '<p class="muted small">Ye WebM file hai. Zyada tar apps lete hain; agar koi app na le to Chrome ka naya version use karo (wo MP4 banata hai).</p>' : ''}`;
+    ${ext === 'webm' ? '<p class="muted small">This is a WebM file. Most apps accept it; if one does not, use the latest Chrome, which exports MP4.</p>' : ''}`;
   $('#toTracker').onclick = () => {
     const list = store.getSubmissions();
     list.unshift({ id: uid(), date: new Date().toISOString().slice(0, 10), campaignId: c?.id || '', campaignTitle: c?.title || '', cpm: c?.cpm ?? null, platform: c?.platforms?.[0] || '', link: '', views: 0, status: 'pending', note: name });
     store.saveSubmissions(list);
-    toast('Tracker mein add ho gaya. Post karne ke baad link aur views wahan daalo.', 'ok');
+    toast('Added to tracker. After posting, add the link and views there.', 'ok');
   };
 }
 
@@ -986,18 +986,18 @@ function renderTracker() {
   app.innerHTML = `
     <section class="page">
       <div class="page-head">
-        <div><h1>Tracker</h1><p class="muted">Kaunsi clip kahan post ki, kitne views aaye, kitni kamai hui. Views aap khud update karo.</p></div>
-        <button class="btn primary" id="addSub">➕ Nayi entry</button>
+        <div><h1>Tracker</h1><p class="muted">Track where each clip was posted, its views and earnings. Update views yourself.</p></div>
+        <button class="btn primary" id="addSub">➕ New entry</button>
       </div>
       <div class="stats wide">
         <div><b>${list.length}</b><span>clips</span></div>
         <div><b>${views.toLocaleString()}</b><span>total views</span></div>
-        <div><b>${money(total)}</b><span>andaazan kamai</span></div>
-        <div><b>${money(paid)}</b><span>paid mil gaya</span></div>
+        <div><b>${money(total)}</b><span>estimated earnings</span></div>
+        <div><b>${money(paid)}</b><span>paid out</span></div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Date</th><th>Campaign</th><th>Platform</th><th>Post link</th><th>Views</th><th>$/1K</th><th>Kamai</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th>Date</th><th>Campaign</th><th>Platform</th><th>Post link</th><th>Views</th><th>$/1K</th><th>Earned</th><th>Status</th><th></th></tr></thead>
           <tbody>
             ${list.map((x) => `
               <tr data-id="${x.id}">
@@ -1010,7 +1010,7 @@ function renderTracker() {
                 <td class="earn">${money(earn(x))}</td>
                 <td><select data-k="status">${['pending', 'approved', 'rejected', 'paid'].map((s) => `<option ${s === x.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
                 <td><button class="btn ghost small" data-del>✕</button></td>
-              </tr>`).join('') || '<tr><td colspan="9" class="muted center">Abhi koi entry nahi. Editor se export karke "Tracker mein add karo" dabao, ya ➕ Nayi entry.</td></tr>'}
+              </tr>`).join('') || '<tr><td colspan="9" class="muted center">No entries yet. Export a clip in the Editor and click "Add to tracker", or use ➕ New entry.</td></tr>'}
           </tbody>
         </table>
       </div>
@@ -1042,7 +1042,7 @@ function renderTracker() {
       };
     });
     $('[data-del]', tr).onclick = () => {
-      if (!confirm('Ye entry delete karein?')) return;
+      if (!confirm('Delete this entry?')) return;
       store.saveSubmissions(store.getSubmissions().filter((y) => y.id !== id));
       renderTracker();
     };
@@ -1056,27 +1056,27 @@ function renderSettings() {
   app.innerHTML = `
     <section class="page narrow">
       <h1>Settings</h1>
-      <p class="muted">Ye sab sirf aapke browser mein save hota hai. Kisi aur ko nahi dikhta. Public ya shared computer par keys save mat karo.</p>
+      <p class="muted">Everything here is saved only in your browser and is not shared. Do not save keys on a public or shared computer.</p>
       <form class="form panel" id="sForm">
         <h2>🔄 Whop campaigns (Apify)</h2>
-        <p class="small muted">Whop ka official API campaigns nahi deta, isliye Apify ka unofficial scraper use hota hai. apify.com par account banao → Settings → API & Integrations se token copy karo. Har run par Apify credits lagte hain.</p>
+        <p class="small muted">Whop has no official API for these campaigns, so an unofficial Apify scraper is used. Create an account at apify.com, then copy your token from Settings → API & Integrations. Each run uses Apify credits.</p>
         <label>Apify API token<input name="apifyToken" type="password" value="${esc(s.apifyToken)}" autocomplete="off"></label>
-        <label>Scraper (actor) ka naam<input name="apifyActor" value="${esc(s.apifyActor)}"></label>
+        <label>Scraper (actor) name<input name="apifyActor" value="${esc(s.apifyActor)}"></label>
 
         <h2>🤖 Claude AI</h2>
-        <p class="small muted">Rules samjhane aur best moments chunne ke liye. platform.claude.com par account banao → API Keys. Ye paid hai, har request ka thoda paisa lagta hai.</p>
+        <p class="small muted">Used to explain rules and pick the best moments. Create an account at platform.claude.com → API Keys. It is paid per request.</p>
         <label>Claude API key<input name="anthropicKey" type="password" value="${esc(s.anthropicKey)}" autocomplete="off" placeholder="sk-ant-..."></label>
         <label>Model
           <select name="model">
-            ${[['claude-opus-5-5', 'Claude Opus 5.5 (best, default)'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5 (sasta)'], ['claude-haiku-5-5', 'Claude Haiku 5.5 (sabse sasta, fast)']]
+            ${[['claude-opus-5-5', 'Claude Opus 5.5 (best, default)'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5 (cheaper)'], ['claude-haiku-5-5', 'Claude Haiku 5.5 (cheapest, fast)']]
               .map(([v, l]) => `<option value="${v}" ${s.model === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
         </label>
 
         <h2>🎙 Captions</h2>
-        <label>Caption AI model (browser mein chalta hai, free)
+        <label>Caption model (runs in your browser, free)
           <select name="whisperModel">
-            ${[['Xenova/whisper-tiny', 'Tiny (~40MB, fast, kam accurate)'], ['Xenova/whisper-base', 'Base (~80MB, balanced)'], ['Xenova/whisper-small', 'Small (~250MB, slow, zyada accurate)']]
+            ${[['Xenova/whisper-tiny', 'Tiny (~40MB, fast, less accurate)'], ['Xenova/whisper-base', 'Base (~80MB, balanced)'], ['Xenova/whisper-small', 'Small (~250MB, slow, more accurate)']]
               .map(([v, l]) => `<option value="${v}" ${s.whisperModel === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
         </label>
@@ -1086,9 +1086,9 @@ function renderSettings() {
       <div class="panel">
         <h2>💾 Backup</h2>
         <div class="row wrap">
-          <button class="btn" id="backup">Backup download karo</button>
-          <label class="btn">Backup wapas daalo<input type="file" id="restore" accept=".json" hidden></label>
-          <button class="btn danger" id="wipe">Saara data delete karo</button>
+          <button class="btn" id="backup">Download backup</button>
+          <label class="btn">Restore backup<input type="file" id="restore" accept=".json" hidden></label>
+          <button class="btn danger" id="wipe">Delete all data</button>
         </div>
       </div>
     </section>`;
@@ -1096,7 +1096,7 @@ function renderSettings() {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     store.saveSettings({ ...s, ...Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.trim()])) });
-    toast('Settings save ho gayi ✓', 'ok');
+    toast('Settings saved ✓', 'ok');
   };
   $('#backup').onclick = () => {
     const data = { campaigns: store.getCampaigns(), submissions: store.getSubmissions(), summaries: JSON.parse(localStorage.getItem('cs_summaries') || '{}') };
@@ -1111,15 +1111,15 @@ function renderSettings() {
       if (d.campaigns) store.saveCampaigns(d.campaigns);
       if (d.submissions) store.saveSubmissions(d.submissions);
       if (d.summaries) localStorage.setItem('cs_summaries', JSON.stringify(d.summaries));
-      toast('Backup wapas aa gaya ✓', 'ok');
+      toast('Backup restored ✓', 'ok');
     } catch {
-      toast('Backup file galat hai', 'error');
+      toast('Invalid backup file', 'error');
     }
   };
   $('#wipe').onclick = () => {
-    if (!confirm('Saare campaigns, tracker aur settings delete ho jayenge. Pakka?')) return;
+    if (!confirm('This deletes all campaigns, tracker entries and settings. Are you sure?')) return;
     ['cs_campaigns', 'cs_settings', 'cs_submissions', 'cs_summaries'].forEach((k) => localStorage.removeItem(k));
-    toast('Sab delete ho gaya');
+    toast('All data deleted');
     renderSettings();
   };
 }
