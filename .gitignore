@@ -1,3 +1,4 @@
 node_modules/
 video/frames/
 *.wav
+preview_*.mp4
