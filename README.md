@@ -15,7 +15,7 @@ Free auto-clipping website for clippers. Upload campaign rules and videos, get v
 
 - YouTube, Twitch, Kick, Instagram and TikTok links cannot be downloaded in a browser. Download the video first, then upload it. Direct `.mp4` links can work.
 - Long videos (1 hour+) are slow on phones; use a computer for those. Files over 3 GB are not supported.
-- Rendering takes about as long as the clip plays. Keep the tab open.
+- Rendering is fast on browsers with WebCodecs (recent Chrome, Edge, Safari). Clips with music or a speed change, and older browsers, use slower real-time rendering. Keep the tab open.
 - Clips are kept only while the page is open. Download them before closing.
 - Best parts are chosen by sound (loud, active moments), not by understanding what is said. Check each clip.
 
@@ -25,3 +25,8 @@ Free auto-clipping website for clippers. Upload campaign rules and videos, get v
 python3 -m http.server 8000
 # then open http://localhost:8000
 ```
+
+## Third-party code
+
+- `js/vendor/mediabunny.min.js`: [Mediabunny](https://github.com/Vanilagy/mediabunny) 1.66.5, MPL-2.0 (see `js/vendor/MEDIABUNNY-LICENSE.txt`).
+- `js/vendor/jszip.min.js`: [JSZip](https://github.com/Stuk/jszip) 3.10.1, MIT or GPLv3 (see `js/vendor/JSZIP-LICENSE.md`).

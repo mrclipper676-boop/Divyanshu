@@ -198,25 +198,33 @@ export class Editor {
   // ---------- Drawing ----------
 
   draw() {
-    const { ctx, canvas, video, state } = this;
+    const { ctx, canvas, video } = this;
+    if (!this.loaded || video.readyState < 2) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    this._paint((...a) => ctx.drawImage(video, ...a), video.videoWidth, video.videoHeight, video.currentTime);
+  }
+
+  // Paints one frame. drawSrc(...drawImage args) draws the source image; tVideo is the frame's time in the video.
+  _paint(drawSrc, vw, vh, tVideo) {
+    const { ctx, canvas, state } = this;
     const W = canvas.width, H = canvas.height;
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
-    if (!this.loaded || video.readyState < 2) return;
-
-    const vw = video.videoWidth, vh = video.videoHeight;
     if (state.fit === 'fit') {
       // Blur background
       const sBg = Math.max(W / vw, H / vh);
       ctx.save();
       ctx.filter = 'blur(24px) brightness(0.6)';
-      ctx.drawImage(video, (W - vw * sBg) / 2 - 20, (H - vh * sBg) / 2 - 20, vw * sBg + 40, vh * sBg + 40);
+      drawSrc((W - vw * sBg) / 2 - 20, (H - vh * sBg) / 2 - 20, vw * sBg + 40, vh * sBg + 40);
       ctx.restore();
       const s = Math.min(W / vw, H / vh) * state.zoom;
       const dw = vw * s, dh = vh * s;
       const dx = (W - dw) / 2 + state.panX * (W / 2);
       const dy = (H - dh) / 2 + state.panY * (H / 2);
-      ctx.drawImage(video, dx, dy, dw, dh);
+      drawSrc(dx, dy, dw, dh);
     } else {
       // Crop to fill
       const s = Math.max(W / vw, H / vh) * state.zoom;
@@ -224,10 +232,9 @@ export class Editor {
       const maxX = (vw - sw) / 2, maxY = (vh - sh) / 2;
       const sx = (vw - sw) / 2 + state.panX * maxX;
       const sy = (vh - sh) / 2 + state.panY * maxY;
-      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, W, H);
+      drawSrc(sx, sy, sw, sh, 0, 0, W, H);
     }
 
-    const tVideo = video.currentTime;
     const tClip = (tVideo - state.start) / state.speed;
     const unit = H / 1920; // all sizes are relative to 1080x1920
 
@@ -342,7 +349,92 @@ export class Editor {
     return types.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
   }
 
-  async export({ longSide = 1920, onProgress } = {}) {
+  // Picks the fast path (direct encoding, several times faster than real time) when it can,
+  // otherwise records the clip while it plays.
+  async export(opts = {}) {
+    if (this.canExportFast()) {
+      try {
+        const blob = await this.exportFast(opts);
+        this.lastExportMode = 'fast';
+        return blob;
+      } catch (err) {
+        console.warn('Fast export failed, using normal export:', err);
+      }
+    }
+    this.lastExportMode = 'normal';
+    return this.exportRealtime(opts);
+  }
+
+  canExportFast() {
+    const s = this.state;
+    return !!(window.VideoEncoder && window.VideoDecoder && window.AudioEncoder && window.OffscreenCanvas)
+      && s.speed === 1 && Math.abs(s.volume - 1) < 0.001 && !this.musicFile;
+  }
+
+  async exportFast({ longSide = 1920, onProgress } = {}) {
+    const mb = await import('./vendor/mediabunny.min.js');
+    this.pause();
+    const prevSize = Math.max(this.canvas.width, this.canvas.height);
+    this.setOutputSize(longSide);
+    const W = this.canvas.width, H = this.canvas.height;
+    // Draw on a separate canvas so the on-screen preview is not disturbed.
+    const work = document.createElement('canvas');
+    work.width = W;
+    work.height = H;
+    const screenCanvas = this.canvas, screenCtx = this.ctx;
+    this.setOutputSize(prevSize);
+    const { start, end } = this.state;
+
+    const videoCodec = (await mb.getFirstEncodableVideoCodec(['avc', 'vp9', 'av1'], { width: W, height: H })) || null;
+    if (!videoCodec) throw new Error('No video encoder available');
+    const audioCodec = await mb.getFirstEncodableAudioCodec(['aac', 'opus']);
+    if (!audioCodec) throw new Error('No audio encoder available');
+
+    const input = new mb.Input({ source: new mb.BlobSource(this.file), formats: mb.ALL_FORMATS });
+    const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new mb.BufferTarget() });
+    let tsOffset = null;
+    const conversion = await mb.Conversion.init({
+      input,
+      output,
+      trim: { start, end },
+      showWarnings: false,
+      video: {
+        codec: videoCodec,
+        frameRate: 30,
+        forceTranscode: true,
+        quality: mb.QUALITY_HIGH,
+        processedWidth: W,
+        processedHeight: H,
+        process: (sample) => {
+          // Sample timestamps may be relative to the trim start; normalise to video time.
+          if (tsOffset === null) tsOffset = sample.timestamp < start - 0.5 ? start : 0;
+          const t = sample.timestamp + tsOffset;
+          this.canvas = work;
+          this.ctx = work.getContext('2d');
+          try {
+            this._paint((...a) => sample.draw(this.ctx, ...a), sample.displayWidth, sample.displayHeight, t);
+          } finally {
+            this.canvas = screenCanvas;
+            this.ctx = screenCtx;
+          }
+          return work;
+        },
+      },
+      audio: { codec: audioCodec, numberOfChannels: 2, sampleRate: 48000 },
+    });
+    if (!conversion.isValid) throw new Error('This video cannot be converted quickly');
+    conversion.onProgress = (p) => onProgress?.(p);
+    this.exporting = true;
+    try {
+      await conversion.execute();
+    } finally {
+      this.exporting = false;
+      this.draw();
+    }
+    return new Blob([output.target.buffer], { type: 'video/mp4' });
+  }
+
+  async exportRealtime({ longSide = 1920, onProgress } = {}) {
     if (!this.loaded) throw new Error('Upload a video first.');
     if (!window.MediaRecorder) throw new Error('This browser cannot export video. Use Chrome or Edge.');
     this.pause();

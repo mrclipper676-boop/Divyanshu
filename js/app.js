@@ -303,7 +303,7 @@ function renderVideos() {
           ${state.running
             ? '<button class="btn big danger" id="stop">■ Stop after this clip</button>'
             : `<button class="btn primary big" id="start" ${waiting ? '' : 'disabled'}>⚡ Make clips${waiting ? ` from ${waiting} video${waiting > 1 ? 's' : ''}` : ''}</button>`}
-          <p class="muted small">Each clip takes about as long as it plays to render. Keep this tab open. The first time, the caption model downloads (~80 MB).</p>
+          <p class="muted small">Clips render several times faster than real time in recent Chrome, Edge and Safari. Keep this tab open. The first time, the caption model downloads (~80 MB).</p>
         </div>
       </div>
     </section>`;
@@ -493,7 +493,16 @@ async function downloadZip() {
   btn.disabled = true;
   btn.textContent = '⏳ Making ZIP...';
   try {
-    const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
+    if (!window.JSZip) {
+      await new Promise((res, rej) => {
+        const sc = document.createElement('script');
+        sc.src = 'js/vendor/jszip.min.js';
+        sc.onload = res;
+        sc.onerror = () => rej(new Error('ZIP tool did not load'));
+        document.head.appendChild(sc);
+      });
+    }
+    const JSZip = window.JSZip;
     const zip = new JSZip();
     const used = new Set();
     for (const c of state.clips) {
@@ -853,7 +862,7 @@ function renderTab() {
         </label>
         <button class="btn primary big" id="doExport">⬇️ ${replacing ? 'Save changes to clip' : 'Export clip'}</button>
         <div class="progress hidden" id="exProg"><i></i></div>
-        <p class="muted small">Export takes about as long as the clip. Keep this tab open.</p>
+        <p class="muted small">Export is fast in recent browsers, but slower if you add music or change speed. Keep this tab open.</p>
       </div>`;
     $('#q').onchange = (e) => store.set({ quality: +e.target.value });
     $('#doExport').onclick = async () => {
