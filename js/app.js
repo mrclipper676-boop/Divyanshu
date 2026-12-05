@@ -1,7 +1,7 @@
 import { store, uid } from './store.js';
 import { readScreenshots, detectSettings } from './rules.js';
 import { decodeAudio, findBestParts, RATE } from './audio.js';
-import { transcribeSamples, splitIntoCaptions } from './captions.js';
+import { transcribeSamples, splitIntoCaptions, cancelCaptions, isPhone } from './captions.js';
 import { Editor, ASPECTS } from './editor.js';
 
 // ---------- Helpers ----------
@@ -148,6 +148,11 @@ function renderRules() {
               </label>
             </div>
             <label class="check"><input type="checkbox" name="captions" ${s.captions ? 'checked' : ''}> Add captions automatically</label>
+            <label>Caption speed
+              <select name="captionSpeed">
+                ${[['auto', `Auto (${isPhone ? 'fast on this phone' : 'accurate on this computer'})`], ['fast', 'Fast (good for phones)'], ['accurate', 'Accurate (slower)']].map(([v, l]) => `<option value="${v}" ${s.captionSpeed === v ? 'selected' : ''}>${l}</option>`).join('')}
+              </select>
+            </label>
             <label class="check"><input type="checkbox" name="progressBar" ${s.progressBar ? 'checked' : ''}> Progress bar at the bottom</label>
             <label>Watermark / your handle ${s.noWatermark ? '<span class="warn-text">(rules say no watermarks)</span>' : ''}<input name="watermark" value="${esc(s.watermark)}" placeholder="@your_handle (leave empty for none)"></label>
             <label>Hashtags & tags for your post<input name="tags" value="${esc(s.tags)}" placeholder="#brand #clips @brand"></label>
@@ -168,6 +173,7 @@ function renderRules() {
       minSec, maxSec,
       clipsPerVideo: Math.min(20, Math.max(1, +f.get('clipsPerVideo') || 1)),
       language: f.get('language'),
+      captionSpeed: f.get('captionSpeed'),
       captions: f.get('captions') === 'on',
       progressBar: f.get('progressBar') === 'on',
       watermark: f.get('watermark').trim(),
@@ -301,9 +307,9 @@ function renderVideos() {
           <div class="progress ${state.running ? '' : 'hidden'}" id="runProg"><i></i></div>
           <div id="runStatus" class="status"></div>
           ${state.running
-            ? '<button class="btn big danger" id="stop">■ Stop after this clip</button>'
+            ? `<div class="row wrap"><button class="btn" id="skipCaps" ${state.skipCaptions ? 'disabled' : ''}>${state.skipCaptions ? 'Captions skipped' : '⏭ Skip captions'}</button><button class="btn danger" id="stop">■ Stop after this clip</button></div>`
             : `<button class="btn primary big" id="start" ${waiting ? '' : 'disabled'}>⚡ Make clips${waiting ? ` from ${waiting} video${waiting > 1 ? 's' : ''}` : ''}</button>`}
-          <p class="muted small">Clips render several times faster than real time in recent Chrome, Edge and Safari. Keep this tab open. The first time, the caption model downloads (~80 MB).</p>
+          <p class="muted small">Clips render several times faster than real time in recent Chrome, Edge and Safari. Keep this tab open. The first time, the caption model downloads (40-80 MB). Captions are the slowest step, especially on phones.</p>
         </div>
       </div>
     </section>`;
@@ -328,6 +334,13 @@ function renderVideos() {
   $$('[data-rm]').forEach((b) => (b.onclick = () => { state.videos = state.videos.filter((v) => v.id !== b.dataset.rm); updateBadges(); renderVideos(); }));
   if ($('#clearVids')) $('#clearVids').onclick = () => { state.videos = []; updateBadges(); renderVideos(); };
   if ($('#start')) $('#start').onclick = runQueue;
+  if ($('#skipCaps')) $('#skipCaps').onclick = () => {
+    state.skipCaptions = true;
+    cancelCaptions();
+    $('#skipCaps').disabled = true;
+    $('#skipCaps').textContent = 'Captions skipped';
+    toast('Captions skipped. Clips will be made without them.');
+  };
   if ($('#stop')) $('#stop').onclick = () => { state.stopRequested = true; $('#stop').disabled = true; $('#stop').textContent = 'Stopping...'; };
   if (state.running) $('#runPreview').appendChild(canvas);
 }
@@ -343,6 +356,7 @@ function setStatus(v, text) {
 async function runQueue() {
   state.running = true;
   state.stopRequested = false;
+  state.skipCaptions = false;
   renderVideos();
   const s = store.get();
   let made = 0;
@@ -383,15 +397,15 @@ async function processVideo(v, s) {
     const p = parts[k];
     const tag = `Clip ${k + 1}/${parts.length}`;
     let captions = [];
-    if (s.captions && audio) {
+    if (s.captions && audio && !state.skipCaptions) {
       setStatus(v, `${tag}: writing captions...`);
       try {
         const segs = await transcribeSamples(audio.subarray(Math.floor(p.start * RATE), Math.ceil(p.end * RATE)), p.start, {
-          language: s.language, model: s.whisperModel, onProgress: (m) => setStatus(v, `${tag}: ${m}`),
+          language: s.language, model: s.captionSpeed, onProgress: (m) => setStatus(v, `${tag}: ${m}`),
         });
         captions = splitIntoCaptions(segs, 3);
       } catch (err) {
-        toast('Captions failed, making the clip without them: ' + err.message, 'error');
+        if (!state.skipCaptions) toast('Captions failed, making the clip without them: ' + err.message, 'error');
       }
     }
     editor.set({
@@ -744,7 +758,7 @@ function renderTab() {
         status('Reading audio...');
         const audio = await decodeAudio(editor.file);
         if (!audio) throw new Error('This video has no sound.');
-        const segs = await transcribeSamples(audio.subarray(Math.floor(st.start * RATE), Math.ceil(st.end * RATE)), st.start, { language: s.language, model: s.whisperModel, onProgress: status });
+        const segs = await transcribeSamples(audio.subarray(Math.floor(st.start * RATE), Math.ceil(st.end * RATE)), st.start, { language: s.language, model: s.captionSpeed, onProgress: status });
         const caps = splitIntoCaptions(segs, 3);
         editor.state.captions = [...editor.state.captions.filter((c) => c.end <= st.start || c.start >= st.end), ...caps].sort((a, b) => a.start - b.start);
         editor.set({ captionsOn: true });

@@ -16,7 +16,7 @@ export const DEFAULTS = {
   watermark: '',
   progressBar: false,
   language: 'auto',
-  whisperModel: 'Xenova/whisper-base',
+  captionSpeed: 'auto', // auto | fast | accurate
   quality: 1920,
   captionStyle: { size: 64, color: '#ffffff', highlight: '#ffe600', y: 0.72, upper: true, box: false },
 };
